@@ -75,6 +75,9 @@ let outWait = Promise.resolve();
 function logout() {
   resetApp(); S.user = null;
   const wipe = () => { try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ } };
+  // 伺服器上的這次登入也作廢：先拿出登入憑證再清，送出去就好、不等結果
+  try { const k = Object.keys(localStorage).find(x => /^sb-.*-auth-token$/.test(x)), t = k && JSON.parse(localStorage.getItem(k)).access_token;
+    if (t) fetch(window.QC_CONFIG.url + '/auth/v1/logout?scope=local', { method: 'POST', keepalive: true, headers: { apikey: window.QC_CONFIG.key, Authorization: 'Bearer ' + t } }).catch(() => {}); } catch (e) { /* ignore */ }
   wipe(); outWait = sb.auth.signOut({ scope: 'local' }).then(r => { if (r && r.error) wipe(); }, e => { console.warn(e); wipe(); });
   return Promise.race([outWait, new Promise(r => setTimeout(r, 1500))]);
 }
@@ -115,6 +118,7 @@ async function enter(user) {
 }
 
 async function boot() {
+  if (window.__lost) return;                         // 有程式沒載到：畫面停在「重新載入」（index.html）
   bootWait('開啟中…');
   try {
     const { data, error } = await sb.auth.getSession();
@@ -131,11 +135,13 @@ boot();
 window.QC = {
   version: 1,
   // 照片放進目前開著的缺失表單；可以給 File／Blob，或 data:image/jpeg;base64,... 字串
+  // defectId（選填）：qc-camera 給的編號。跟現在開著的不是同一筆就不收，免得照片放錯缺失
   // 做完會發 qc-photos-result { kind, n }：n 是放進幾張，0＝沒放進去，app 請保留原照片
-  async addPhotos(list, kind = 'before') {
+  async addPhotos(list, kind = 'before', defectId) {
     kind = kind === 'after' ? 'after' : 'before';
     const tell = n => { if (inApp()) try { appPost({ type: 'qc-photos-result', kind, n }); } catch (e) { /* ignore */ } return n; };
     if (!canAddPhoto(kind) || (kind === 'after' && !cur.id)) { toast('請先打開一筆缺失再拍照'); return tell(0); }
+    if (defectId !== undefined && String(defectId || '') !== String(cur.id || '')) { toast('這些照片是另一筆缺失的，沒有放進來'); return tell(0); }
     const files = [].concat(list).map(x => {
       if (typeof x !== 'string') return x;
       const m = x.match(/^data:([^;,]+);base64,(.*)$/s); if (!m) return null;

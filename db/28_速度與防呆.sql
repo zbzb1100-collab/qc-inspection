@@ -347,6 +347,38 @@ grant execute on function public.merge_list_item(text, bigint, bigint) to authen
 
 -- ---------- 報告轉檔匯入：斷線重按時接著補照片 ----------
 alter table public.report_jobs add column if not exists imported_ids bigint[];   -- 這份報告匯入時建立的缺失編號
+create or replace function public.guard_report_job() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); bot boolean; anybot boolean;
+begin
+  if me is null then return new; end if;                                   -- SQL Editor
+  if current_setting('app.report_import', true) = 'on' then return new; end if;   -- 由 import_report_job 標記已匯入
+  select coalesce(is_bot, false) into bot from public.profiles where id = me;
+  anybot := exists (select 1 from public.profiles where is_bot and active);
+  -- 不論誰都不能改：檔案、案場、上傳者
+  new.site_id := old.site_id; new.path := old.path; new.file_name := old.file_name;
+  new.created_by := old.created_by; new.created_at := old.created_at;
+  new.imported_by := old.imported_by; new.imported_at := old.imported_at; new.imported_ids := old.imported_ids;
+  if new.status = 'imported' and old.status <> 'imported' then
+    raise exception '請在畫面上按「確認匯入」';
+  end if;
+  if bot or not anybot then                        -- 機器人（或還沒指定機器人的相容模式）
+    if bot and new.status is distinct from old.status
+       and not (old.status in ('pending','processing') and new.status in ('processing','done','error')) then
+      raise exception '轉檔機器人不能把狀態從 % 改成 %', old.status, new.status;
+    end if;
+    return new;
+  end if;
+  -- 一般同事：AI 結果、提醒、轉檔時間都不能改
+  new.result := old.result; new.processed_at := old.processed_at;
+  if new.status is distinct from old.status then
+    if old.status = 'error' and new.status = 'pending' then new.message := null;   -- 重新排隊
+    else raise exception '轉檔狀態只能由轉檔機器人更新'; end if;
+  else
+    new.message := old.message;
+  end if;
+  return new;
+end $$;
 create or replace function public.import_report_job(p_job bigint, p_rows jsonb) returns bigint[]
 language plpgsql security invoker set search_path = public as $$
 declare j record; r jsonb; nid bigint; ids bigint[] := '{}';

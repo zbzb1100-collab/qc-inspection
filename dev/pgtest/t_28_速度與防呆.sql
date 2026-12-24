@@ -125,6 +125,8 @@ insert into got select 1, public.import_report_job(id, rows) from jb;
 create temp table cnt as select count(*) n from public.defects;
 insert into got select 2, public.import_report_job(id, rows) from jb;
 select case when (select ids from got where k=1)=(select ids from got where k=2) and array_length((select ids from got where k=1),1)=2 and (select n from cnt)=(select count(*) from public.defects) then 'ok 重送拿回同一批編號、沒有重複' else 'BAD 報告重送' end;
+update public.report_jobs set imported_ids='{1,2}' where id=(select id from jb);
+select case when imported_ids=(select ids from got where k=1) then 'ok 匯入編號不能直接改' else 'BAD 匯入編號' end from public.report_jobs where id=(select id from jb);
 select pg_temp.t('筆數不同不算重送', format('select public.import_report_job(%s,%L)', id, rows - 0), '已經匯入過了') from jb;
 select pg_temp.as_u(1);
 select pg_temp.t('別人再匯入會擋', format('select public.import_report_job(%s,%L)', id, rows), '已經匯入過了') from jb;

@@ -10,10 +10,15 @@ try{var L=localStorage,k=L.getItem('qc-skin')||'pro',on=new Date()<new Date(2026
 if(on&&!L.getItem('qc-xmas2026')){L.setItem('qc-xmas2026','1');L.setItem('qc-skin-before-xmas',k);k='xmas';L.setItem('qc-skin',k)}
 if(!on&&L.getItem('qc-xmas2026')==='1'){L.setItem('qc-xmas2026','done');if(k==='xmas'){k=L.getItem('qc-skin-before-xmas')||'pro';L.setItem('qc-skin',k)}}
 document.documentElement.dataset.skin=k}catch(e){document.documentElement.dataset.skin='pro'}
+// 網路不好、程式少載到一支時：給重新載入的按鈕（在 app 裡沒有別的方法可以重新整理）
+function qcReload(msg){var b=document.getElementById('boot');if(!b)return;b.hidden=false;
+b.innerHTML='<div class="card stack"><b>'+msg+'</b><button class="btn block" onclick="location.reload()">重新載入</button></div>'}
+addEventListener('error',function(e){if(e.target&&e.target.tagName==='SCRIPT'&&!window.QC){window.__lost=true;qcReload('網路不穩，程式沒有載完。')}},true);
+setTimeout(function(){if(!window.QC&&!window.__lost)qcReload('網路很慢，還在載入。可以再等一下，或重新載入。')},20000);
 </script>
 <title>品質查驗系統</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;700&display=swap" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="css/app.css?v=202612250200">
+<link rel="stylesheet" href="css/app.css?v=202612250300">
 </head>
 <body>
 
@@ -249,18 +254,18 @@ document.documentElement.dataset.skin=k}catch(e){document.documentElement.datase
 <div class="toast" id="toast"></div>
 
 <script src="vendor/supabase-2.45.4.js"></script>
-<script src="config.js?v=202612250200"></script>
-<script src="js/core.js?v=202612250200"></script>
-<script src="js/planview.js?v=202612250200"></script>
-<script src="js/pick.js?v=202612250200"></script>
-<script src="js/annotate.js?v=202612250200"></script>
-<script src="js/draft.js?v=202612250200"></script>
-<script src="js/sheet.js?v=202612250200"></script>
-<script src="js/report.js?v=202612250200"></script>
-<script src="js/admin.js?v=202612250200"></script>
-<script src="js/admin_excel.js?v=202612250200"></script>
-<script src="js/admin_import.js?v=202612250200"></script>
-<script src="js/jobs.js?v=202612250200"></script>
-<script src="js/main.js?v=202612250200"></script>
+<script src="config.js?v=202612250300"></script>
+<script src="js/core.js?v=202612250300"></script>
+<script src="js/planview.js?v=202612250300"></script>
+<script src="js/pick.js?v=202612250300"></script>
+<script src="js/annotate.js?v=202612250300"></script>
+<script src="js/draft.js?v=202612250300"></script>
+<script src="js/sheet.js?v=202612250300"></script>
+<script src="js/report.js?v=202612250300"></script>
+<script src="js/admin.js?v=202612250300"></script>
+<script src="js/admin_excel.js?v=202612250300"></script>
+<script src="js/admin_import.js?v=202612250300"></script>
+<script src="js/jobs.js?v=202612250300"></script>
+<script src="js/main.js?v=202612250300"></script>
 </body>
 </html>

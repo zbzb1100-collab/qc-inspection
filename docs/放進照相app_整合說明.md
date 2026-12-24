@@ -16,6 +16,8 @@
 
 沒寫的功能，網頁會請使用者改用手機瀏覽器，不會按了沒反應。
 
+網址的 `?app=` 只在 React Native 的 WebView 有效。照相 app 如果是別的技術（Flutter、原生 iOS／Android），請在網頁載入前注入 `window.QC_APP = { saveFile: true, camera: true, openUrl: true, post: s => 把字串 s 交給 app 的函式 }`，其他約定都一樣。
+
 ## 網頁 → app（`window.ReactNativeWebView.postMessage`，內容是 JSON 字串）
 
 | type | 什麼時候 | 內容 | app 要做的 |
@@ -33,13 +35,13 @@
 | 呼叫 | 用途 |
 |---|---|
 | `QC.reply({id, ok:true})` 或 `QC.reply({id, ok:false, error:'空間不足'})` | 回覆存檔結果 |
-| `QC.addPhotos(['data:image/jpeg;base64,…'], 'before')` | 把照片放進目前開著的缺失表單。網頁會壓到 1280px，並讓使用者標註 |
+| `QC.addPhotos(['data:image/jpeg;base64,…'], 'before', defectId)` | 把照片放進目前開著的缺失表單。`defectId` 請帶 `qc-camera` 給的那個（新增中的缺失是 `null`），跟現在開著的不是同一筆就不收，回 `n:0`。網頁會壓到 1280px，並讓使用者標註 |
 | `QC.back()` | 手機返回鍵：關掉最上面一層，或從填寫頁回選戶。回傳 `false` 表示沒有東西可關，由 app 決定要不要離開 |
 | `QC.setSession({access_token, refresh_token})` | 之後兩邊改用同一個 Supabase 專案時，直接帶入登入狀態 |
 
-`injectJavaScript` 拿不到回傳值，所以結果一律用 `qc-photos-result` 訊息告訴 app。放不進去的情況：沒開表單、已結案、新增中的缺失拍修繕後、廠商帳號拍修繕前。
+`injectJavaScript` 拿不到回傳值，所以結果一律用 `qc-photos-result` 訊息告訴 app。放不進去的情況：沒開表單、`defectId` 不是現在這筆、已結案、新增中的缺失拍修繕後、廠商帳號拍修繕前。
 
-開相機後網頁可能被手機系統收掉重載。照片請先留在 app，收到 `qc-photos-result` 而且 `n` 大於 0 才算交出去；網頁重載後使用者按「接著填」，會再發一次 `qc-form-open`。
+開相機後網頁可能被手機系統收掉重載。照片請先留在 app，收到 `qc-photos-result` 而且 `n` 大於 0 才算交出去；網頁重載後使用者按「接著填」，會再發一次 `qc-form-open`。`qc-form-open` 的 `defectId` 跟當時 `qc-camera` 的一樣才補送，照片才不會放到別筆缺失。
 
 注入前網頁可能還沒載完，每次都先判斷 `window.QC` 在不在。
 

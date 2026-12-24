@@ -180,6 +180,15 @@ const T = {
     ok(await page.locator('#login').isHidden() && await page.inputValue('#sh-desc') === '過期測試', '重新登入後，填到一半的內容還在'); await page.click('#sh-save'); await page.waitForTimeout(300); ok(await db(page, () => window.__db.T.defects.length) === 1, '接著存成功');
     await db(page, () => needRelogin()); await page.fill('#l-email', 'staff@x.com'); await page.fill('#l-pass', 'pw'); await page.click('#l-go'); await page.waitForTimeout(400); await db(page, () => needRelogin()); ok(await page.locator('#login.again').isVisible(), '換人登入後再過期，登入畫面照樣會跳出來');
   },
+  async 程式少載到() {
+    const page = await (await browser.newContext()).newPage(); await page.route('**/*', r => { const u = r.request().url(); if (u.includes('js/sheet.js')) return r.abort(); return u.startsWith(SITE) ? r.fulfill({ contentType: (u.includes('.js') ? 'application/javascript' : u.includes('.css') ? 'text/css' : 'text/html') + '; charset=utf-8', body: fs.readFileSync(root + (new URL(u).pathname.slice(1) || 'index.html')) }) : r.abort(); });
+    await page.goto(SITE); await page.waitForTimeout(300); ok(await page.locator('#boot button', { hasText: '重新載入' }).isVisible() && await page.locator('#login').isHidden(), '少載到一支程式：給「重新載入」，不會停在開啟中'); await page.unroute('**/*');
+  },
+  async 登出作廢() {
+    const page = await open(); await login(page); const hit = []; await page.route('**/auth/v1/logout**', r => { hit.push(r.request().headers().authorization); return r.fulfill({ status: 204, body: '' }); });
+    await db(page, () => { localStorage.setItem('sb-x-auth-token', JSON.stringify({ access_token: 'TK' })); }); await page.click('#userbtn'); await page.click('#userbtn'); await page.waitForTimeout(300);
+    ok(hit[0] === 'Bearer TK' && await db(page, () => !localStorage.getItem('sb-x-auth-token')) && await page.locator('#login').isVisible(), '登出：這台馬上清掉，伺服器上的登入也作廢');
+  },
   async 照相app() {
     const page = await open(() => { const T = window.__db.T; for (let i = 1; i <= 60; i++) T.defects.push({ id: i, site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, description: '說明'.repeat(i), status: 'todo', created_at: '2026-01-01', updated_at: '2026-01-01' }); },
       () => { window.QC_APP = { saveFile: true, camera: true }; window.__msgs = []; const parts = {};
@@ -193,6 +202,7 @@ const T = {
     await db(page, () => { window.__noSpace = true; }); await page.waitForTimeout(200); await page.click('#f-export'); await page.waitForTimeout(1500); ok((await tst(page)).includes('空間不足'), 'app 沒存成功：會說明');
     await page.click('#t-pick'); await toUnit(page); ok(await db(page, () => QC.addPhotos(['data:image/png;base64,AAAA'])) === 0, '沒開表單時不收照片'); await fill(page);
     const n = await page.evaluate(b => QC.addPhotos(['data:image/png;base64,' + b], 'before'), png.toString('base64')); await page.waitForTimeout(200); ok(n === 1 && await page.locator('#sh-photos .ph').count() === 1, 'app 相機拍的照片放進表單');
+    ok(await page.evaluate(b => QC.addPhotos(['data:image/png;base64,' + b], 'before', 5), png.toString('base64')) === 0 && await page.evaluate(b => QC.addPhotos(['data:image/png;base64,' + b], 'before', null), png.toString('base64')) === 1, '別筆缺失的照片不收、同一筆才收');
     ok(await page.locator('#sh-photos button', { hasText: '用 app 相機拍' }).isVisible(), '有「用 app 相機拍」'); ok(await db(page, () => QC.back()) === true, 'app 的返回鍵可以呼叫 QC.back()');
   },
 };
