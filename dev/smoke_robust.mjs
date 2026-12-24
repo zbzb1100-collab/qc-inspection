@@ -92,9 +92,9 @@ const T = {
   },
   async 儲存中鎖定() {
     const page = await open(); await login(page); await toUnit(page); await fill(page);
-    await db(page, () => { const o = window.__mockSb.from; window.__mockSb.from = t => { const b = o(t), th = b.then; if (t === 'defects') b.then = (a, c) => new Promise(r => setTimeout(r, 600)).then(() => th.call(b, a, c)); return b; }; });
+    await db(page, () => { const o = window.__mockSb.from; window.__mockSb.from = t => { const b = o(t), th = b.then; if (t === 'defects') b.then = (a, c) => new Promise(r => { window.__go ? r() : (window.__rel = window.__rel || []).push(r); }).then(() => th.call(b, a, c)); return b; }; });
     await page.click('#sh-save'); await page.waitForTimeout(150); await db(page, () => { history.back(); }); await db(page, () => document.getElementById('sh-cancel').click()); await page.waitForTimeout(100);
-    ok(await page.locator('#sheet').isVisible(), '儲存中按取消、返回鍵都關不掉'); await page.waitForTimeout(1200);
+    ok(await page.locator('#sheet').isVisible(), '儲存中按取消、返回鍵都關不掉'); await db(page, () => { window.__go = true; window.__rel.forEach(r => r()); }); await page.waitForSelector('#sheet', { state: 'hidden' }); await page.waitForTimeout(200);
     ok(await page.locator('#sheet').isHidden() && await db(page, () => window.__db.T.defects.length) === 1, '存完自動關，只有 1 筆');
   },
   async 整戶簽認() {
@@ -153,8 +153,8 @@ const T = {
     await db(page, async () => { const c = document.createElement('canvas'); c.width = c.height = 9; const b = await new Promise(r => c.toBlob(r, 'image/jpeg')); window.__db.files['reports/x/photos/1.jpg'] = b; window.__db.files['reports/x/photos/2.jpg'] = b; });
     await login(page); await page.click('#t-jobs'); await page.waitForTimeout(200); await page.selectOption('#job-bld', '1'); await page.selectOption('#job-floor', '3F');
     ok(await page.locator('#job-unit option', { hasText: 'A2' }).count() === 0, '上傳報告：不在這層的戶別不會出現'); await page.click('button:has-text("確認匯入")'); await page.waitForTimeout(200);
-    await db(page, () => { let n = 0; window.__net = (op) => op === 'rpc' && !n++ ? 'after' : null; }); await page.click('#im-go'); await page.waitForTimeout(300); await db(page, () => { let n = 0; window.__net = op => op === 'upload' && !n++ ? 'before' : null; }); await page.click('#im-go'); await page.waitForTimeout(500);
-    ok(await db(page, () => window.__db.T.defects.length) === 2 && await page.locator('button:has-text("補傳 1 張")').isVisible(), '報告匯入沒收到回應：再按一次接著傳照片，缺失沒有重複'); await page.click('button:has-text("補傳 1 張")'); await page.waitForTimeout(300); ok(await db(page, () => window.__db.T.defect_photos.length) === 2, '照片補傳完成');
+    await db(page, () => { let n = 0; window.__net = (op) => op === 'rpc' && !n++ ? 'after' : null; }); await page.click('#im-go'); await page.waitForFunction(() => document.getElementById('toast').textContent.includes('連不上') && !document.getElementById('im-go').disabled); await db(page, () => { let n = 0; window.__net = op => op === 'upload' && !n++ ? 'before' : null; }); await page.click('#im-go'); await page.waitForSelector('button:has-text("補傳 1 張")');
+    ok(await db(page, () => window.__db.T.defects.length) === 2 && await page.locator('button:has-text("補傳 1 張")').isVisible(), '報告匯入沒收到回應：再按一次接著傳照片，缺失沒有重複'); await page.click('button:has-text("補傳 1 張")'); await page.waitForFunction(() => window.__db.T.defect_photos.length === 2); ok(await db(page, () => window.__db.T.defect_photos.length) === 2, '照片補傳完成');
   },
   async 大量與多案場() {
     const page = await open(() => { const T = window.__db.T; T.sites.push({ id: 2, name: '第二案場', sort: 2, active: true }); T.buildings.push({ id: 9, site_id: 2, name: 'Z棟', floors: ['5F'], sort: 1, active: true }); T.units.push({ id: 9, building_id: 9, code: 'Z1', sort: 1, active: true });

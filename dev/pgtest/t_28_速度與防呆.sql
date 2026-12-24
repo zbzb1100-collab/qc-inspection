@@ -110,6 +110,32 @@ select pg_temp.as_u(5);
 select pg_temp.t('別案場清不到檔案', format('delete from storage.objects where name=%L', d||'/b.jpg'), 'rows=0') from k2;
 select pg_temp.as_u(2);
 select pg_temp.t('刪缺失後檔案清得掉', format('delete from storage.objects where name=%L', d||'/b.jpg'), 'ok') from k2;
+
+-- 報告匯入：沒收到回應時同一個人重送，要拿回同一批編號、不能重複建
+reset role;
+alter table public.report_jobs disable trigger user;
+insert into public.report_jobs(site_id,path,file_name,building_id,floor,unit_id,inspect_type_id,status,created_by)
+  values (1,'x/report.pdf','report.pdf',1,'8F',1,2,'done','00000000-0000-0000-0000-000000000003');
+alter table public.report_jobs enable trigger user;
+create temp table jb as select max(id) id, '[{"inspect_type_id":2,"building_id":1,"floor":"8F","unit_id":1,"space_id":2,"category_id":2,"item_id":3},{"inspect_type_id":2,"building_id":1,"floor":"8F","unit_id":1,"space_id":2,"category_id":2,"item_id":3}]'::jsonb rows from public.report_jobs;
+create temp table got(k int, ids bigint[]); grant all on jb, got to authenticated;
+set role authenticated;
+select pg_temp.as_u(3);
+insert into got select 1, public.import_report_job(id, rows) from jb;
+create temp table cnt as select count(*) n from public.defects;
+insert into got select 2, public.import_report_job(id, rows) from jb;
+select case when (select ids from got where k=1)=(select ids from got where k=2) and array_length((select ids from got where k=1),1)=2 and (select n from cnt)=(select count(*) from public.defects) then 'ok 重送拿回同一批編號、沒有重複' else 'BAD 報告重送' end;
+select pg_temp.t('筆數不同不算重送', format('select public.import_report_job(%s,%L)', id, rows - 0), '已經匯入過了') from jb;
+select pg_temp.as_u(1);
+select pg_temp.t('別人再匯入會擋', format('select public.import_report_job(%s,%L)', id, rows), '已經匯入過了') from jb;
+
+-- 舊資料本來就對不起來（樓層後來改掉）時，合併清單不能因此卡住；平常的寫入檢查要還在
+reset role; update public.buildings set floors='{9F}' where id=1; set role authenticated;
+insert into public.spaces(site_id,inspect_type_id,name) values (1,1,'全室2');
+select pg_temp.t('舊資料對不起來也能合併', format('select public.merge_list_item(''spaces'',2,%s)', id), 'ok') from public.spaces where name='全室2';
+select pg_temp.t('合併完檢查有恢復', pg_temp.ins(jsonb_build_object('space_id',(select id from public.spaces where name='全室2'))), '對不起來');
+reset role; update public.buildings set floors='{8F}' where id=1; set role authenticated;
+
 reset role; update public.profiles set active=false where email='u@x'; set role authenticated;
 select pg_temp.as_u(3);
 select pg_temp.t('停用帳號看不到缺失', 'select 1 from public.defects', 'rows=0');
