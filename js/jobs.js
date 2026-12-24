@@ -25,9 +25,13 @@ function jobForm() {
   const refill = () => {
     const b = M.get('buildings', Number(bld.value));
     fillSelect(flr, (b ? b.floors : []).map(f => ({ id: f, name: f })), b && b.id === S.sel.bldId ? S.sel.floor : null, '（選樓層）');
-    fillSelect(unit, b ? M.unitsOf(b.id) : [], b && b.id === S.sel.bldId ? S.sel.unitId : null, '（選戶別）', u => u.code);
+    unit.innerHTML = ''; fillUnit();
   };
-  bld.onchange = refill; refill();
+  const fillUnit = () => {                            // 有些戶、使用空間只在某幾層：跟著樓層走
+    const b = M.get('buildings', Number(bld.value)), old = Number(unit.value) || (b && b.id === S.sel.bldId ? S.sel.unitId : null), us = b ? M.unitsOf(b.id, flr.value || null) : [];
+    fillSelect(unit, us, us.some(u => u.id === old) ? old : null, '（選戶別）', u => u.code);
+  };
+  bld.onchange = refill; flr.onchange = fillUnit; refill();
   const grid = el('div', 'row'); [lab('棟別', bld), lab('樓層', flr), lab('戶別', unit)].forEach(d => { d.style.flex = '1'; d.style.minWidth = '6em'; grid.appendChild(d); });
   box.append(grid, lab('檢查類型', typ), lab('驗屋公司', ven), lab('補充說明', note), lab('報告 PDF', fi));
   const go = el('button', 'btn block', '上傳，排隊轉檔'); go.id = 'job-go';
@@ -155,19 +159,22 @@ async function jobPreview(j, out, listBox) {
   }
   const box = el('div', 'stack'); out.appendChild(box);
   let viaRpc = true;
+  const opts = {};
   imMountPreview(box, rows.map(r => imResolve(r, photos)), async () => {
     if (!viaRpc) {   // 資料庫還沒執行 22_匯入紀錄與轉檔權限.sql：照舊逐筆匯入後標記
       const { error } = await sb.from('report_jobs').update({ status: 'imported', imported_by: S.user.id, imported_at: new Date().toISOString() }).eq('id', j.id);
       if (error) toast('缺失已匯入，但轉檔狀態沒更新：' + errMsg(error));
     }
     await drawJobs(listBox);
-  }, {
+  }, Object.assign(opts, {
+    photoPath: (id, i) => `${id}/before_job${j.id}_${i + 1}.jpg`,      // 檔名固定：同一份報告重送，照片不會變兩份
     // 22 之後：缺失一次寫入並標記已匯入，失敗就一筆都不寫，也不會被重複匯入
     insertAll: async recs => {
       const { data, error } = await sb.rpc('import_report_job', { p_job: j.id, p_rows: recs });
       if (error && /import_report_job|function/i.test(errMsg(error)) && !/已經匯入|還沒轉檔/.test(errMsg(error))) { viaRpc = false; return null; }
-      if (error) throw error;
+      if (error && !isNetErr(error) && /已經匯入/.test(errMsg(error)) && opts.lostAck) throw new Error('缺失其實已經匯入了，但照片沒有跟著傳。請到「報表」找這戶的缺失補照片（原檔還在這份報告裡）');
+      if (error) { if (isNetErr(error)) opts.lostAck = true; throw error; }
       return data;
     }
-  });
+  }));
 }

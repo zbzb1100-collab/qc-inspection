@@ -30,6 +30,7 @@ $('login-form').onsubmit = async e => {
   e.preventDefault();
   const btn = $('l-go'); $('l-err').textContent = ''; $('l-err').classList.remove('ok');
   await guard(btn, async () => {
+    await outWait;                                     // 前一次登出還沒做完就先等，不然會把剛登入的又清掉
     const { data, error } = await sb.auth.signInWithPassword({ email: $('l-email').value.trim(), password: $('l-pass').value });
     if (error) { $('l-err').textContent = /Invalid login/i.test(error.message) ? '帳號或密碼錯誤' : errMsg(error); return; }
     try { if ($('l-remember').checked) localStorage.setItem('qc-email', $('l-email').value.trim()); else localStorage.removeItem('qc-email'); } catch (e) {}
@@ -65,11 +66,18 @@ let logoutArm = 0;
 $('userbtn').onclick = async () => {
   const b = $('userbtn');
   if (!logoutArm) { logoutArm = setTimeout(() => { logoutArm = 0; b.textContent = S.profile ? S.profile.name || S.profile.email : ''; }, 3000); b.textContent = '登出？'; return; }
-  clearTimeout(logoutArm); logoutArm = 0; await logout(); showLogin();
+  clearTimeout(logoutArm); logoutArm = 0; showLogin(); logout();
 };
 
 // 只登出這台（scope: local）：同一個帳號在其他手機上的登入不受影響
-async function logout() { S.user = null; resetApp(); await sb.auth.signOut({ scope: 'local' }).catch(e => console.warn(e)); }
+// 畫面先登出，不等網路；沒網路時 supabase 不會清掉這台的登入狀態，要自己清，不然下一個人打開還是前一個人的帳號
+let outWait = Promise.resolve();
+function logout() {
+  resetApp(); S.user = null;
+  const wipe = () => { try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ } };
+  wipe(); outWait = sb.auth.signOut({ scope: 'local' }).then(r => { if (r && r.error) wipe(); }, e => { console.warn(e); wipe(); });
+  return Promise.race([outWait, new Promise(r => setTimeout(r, 1500))]);
+}
 function resetApp() {                                 // 換人登入：前一個人的表單和畫面都收掉（沒存完的已在草稿裡，本人再登入時看得到）
   if (cur) { saveDraft(); cur.draftKey = 'none'; closeSheet(); }
   S.unitSigns = {}; S.unitDefects = []; fillShown = ''; reportRows = [];
@@ -85,12 +93,12 @@ function bootWait(msg, retry) {                       // 開啟中／讀取失�
   const b = $('boot'); b.hidden = false; b.innerHTML = ''; const c = el('div', 'card stack'); b.appendChild(c);
   if (!retry) { const t = el('b'); t.innerHTML = '<span class="spin"></span>'; t.append(msg); c.appendChild(t); return; }
   const go = el('button', 'btn block', '再試一次'), out = el('button', 'btn ghost block', '用別的帳號登入');
-  go.onclick = () => guard(go, retry); out.onclick = async () => { await logout(); showLogin(); };
+  go.onclick = () => guard(go, retry); out.onclick = () => { showLogin(); logout(); };
   c.append(el('b', null, msg), go, out);
 }
 
 async function enter(user) {
-  S.user = user; $('login').hidden = true; bootWait('讀取資料中…');
+  S.user = user; $('login').hidden = true; $('login').classList.remove('again'); bootWait('讀取資料中…');
   try { await loadMaster(); }
   catch (e) { console.error(e); if (/JWT/i.test(e.message || '')) { await logout(); showLogin('登入已過期，請重新登入。'); return; } bootWait('讀取資料失敗：' + errMsg(e), () => enter(user)); return; }
   S.profile = S.m.profiles.find(p => p.id === user.id);
@@ -123,15 +131,18 @@ boot();
 window.QC = {
   version: 1,
   // 照片放進目前開著的缺失表單；可以給 File／Blob，或 data:image/jpeg;base64,... 字串
+  // 做完會發 qc-photos-result { kind, n }：n 是放進幾張，0＝沒放進去，app 請保留原照片
   async addPhotos(list, kind = 'before') {
-    if (!canAddPhoto(kind)) { toast('請先打開一筆缺失再拍照'); return 0; }
+    kind = kind === 'after' ? 'after' : 'before';
+    const tell = n => { if (inApp()) try { appPost({ type: 'qc-photos-result', kind, n }); } catch (e) { /* ignore */ } return n; };
+    if (!canAddPhoto(kind) || (kind === 'after' && !cur.id)) { toast('請先打開一筆缺失再拍照'); return tell(0); }
     const files = [].concat(list).map(x => {
       if (typeof x !== 'string') return x;
       const m = x.match(/^data:([^;,]+);base64,(.*)$/s); if (!m) return null;
       const bin = atob(m[2]), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
       return new Blob([u], { type: m[1] });
     }).filter(Boolean);
-    return addPhotoFiles(files, kind);
+    return addPhotoFiles(files, kind, tell);
   },
   // app 存檔結果：{ id, ok, error }
   reply(r) { const f = r && appWait.get(r.id); if (f) f(r); },

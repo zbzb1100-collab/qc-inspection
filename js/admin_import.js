@@ -99,6 +99,7 @@ async function imReadFile(f) {
   return { rows, photos };
 }
 
+const unitOnFloor = (u, f) => !(u.floors || []).length || !f || u.floors.includes(f);
 // 把一列文字對應到資料庫 id；對不到的欄位記在 bad
 function imResolve(r, photos) {
   const o = { src: r, bad: [], photoFiles: [], missingPhotos: [] };
@@ -109,7 +110,8 @@ function imResolve(r, photos) {
   o.floor = r['樓層'].toUpperCase();
   if (b && !b.floors.includes(o.floor)) o.bad.push('樓層');
   const u = b && imFind(M.unitsOf(b.id), r['戶別'], x => x.code);
-  if (!u) o.bad.push('戶別'); o.unit_id = u && u.id;
+  if (!u || !unitOnFloor(u, o.floor)) o.bad.push('戶別');      // 這戶不在這一層也算對不到，預覽時可重選
+  o.unit_id = u && u.id;
   const zu = u ? M.unitZone(u) : z0, inZ = tb => { const all = M.list(tb); return all.filter(x => M.inZone(x, zu)).concat(all.filter(x => !M.inZone(x, zu))); };   // 先找這戶那一區的
   const t = imFind(inZ('inspect_types'), r['檢查類型']); if (!t) o.bad.push('檢查類型'); o.inspect_type_id = t && t.id;
   const sp = imFind(inZ('spaces'), r['空間']); o.space_id = sp ? sp.id : null;
@@ -128,7 +130,7 @@ function imResolve(r, photos) {
   o.pick = { space: !sp || o.flag, cat: !c || o.flag, item: !it || o.flag };   // 對不到或有疑問的欄位，預覽時給下拉選
   const UK = ['區分', '棟別', '樓層', '戶別'];
   o.pick.unit = o.flag || o.bad.some(k => UK.includes(k));   // 戶別對不到或 AI 改過，預覽時可重選棟／樓／戶
-  if (o.pick.unit) { o.bad = o.bad.filter(k => !UK.includes(k)); if (!b) o.floor = null; else if (!b.floors.includes(o.floor)) o.floor = null; }
+  if (o.pick.unit) { o.bad = o.bad.filter(k => !UK.includes(k)); if (!b) o.floor = null; else if (!b.floors.includes(o.floor)) o.floor = null; if (u && !unitOnFloor(u, o.floor)) o.unit_id = null; }
   o.on = !o.bad.length;
   return o;
 }
@@ -136,6 +138,7 @@ const imReady = o => !o.bad.length && o.building_id && o.floor && o.unit_id && o
 
 // 預覽表：對不到的欄位給下拉補選，確認後逐筆寫入（Excel 匯入、報告轉檔共用）
 function imMountPreview(out, list, onDone, opts = {}) {
+  let n = 0, np = 0, sent = null; const lost = [];     // 累計到全部做完：中途斷線再按一次也不會忘記先前沒傳上去的照片 [{id, z, path}]
   const siteId = S.sel.siteId;                        // 預覽時的案場；匯入途中換了案場也只寫進這個
 
   function cellSel(o, field, rows, label) {
@@ -151,11 +154,11 @@ function imMountPreview(out, list, onDone, opts = {}) {
     const b = M.get('buildings', o.building_id);
     { const bl = M.buildingsOf(S.sel.siteId); fillSelect(bs, bl, o.building_id, '（棟別）', b => M.bldLabel(b, bl)); }
     fillSelect(fs, b ? b.floors.map(f => ({ id: f, name: f })) : [], null, '（樓層）'); fs.value = o.floor || '';
-    fillSelect(us, b ? M.unitsOf(b.id) : [], o.unit_id, '（戶別）', u => u.code);
+    fillSelect(us, b ? M.unitsOf(b.id, o.floor || null) : [], o.unit_id, '（戶別）', u => u.code);
     const key = x => `${x.src['棟別']}|${x.src['樓層']}|${x.src['戶別']}`, k = key(o);
     const set = patch => { list.filter(x => x.pick.unit && key(x) === k).forEach(x => Object.assign(x, patch)); paint(); };
     bs.onchange = () => set({ building_id: bs.value ? Number(bs.value) : null, floor: null, unit_id: null });
-    fs.onchange = () => set({ floor: fs.value || null });
+    fs.onchange = () => { const u = M.get('units', o.unit_id); set({ floor: fs.value || null, ...(u && !unitOnFloor(u, fs.value) ? { unit_id: null } : {}) }); };
     us.onchange = () => set({ unit_id: us.value ? Number(us.value) : null });
     [bs, fs, us].forEach(x => { x.style.minWidth = '6em'; box.appendChild(x); });
     return box;
@@ -195,17 +198,17 @@ function imMountPreview(out, list, onDone, opts = {}) {
     if (todo) out.appendChild(el('p', 'hint', '還有黃色列沒選好，選好或取消勾選後才能匯入。'));
     go.onclick = () => guard(go, async () => {
       if (S.sel.siteId !== siteId) throw new Error('案場已經切換，請重新選檔預覽再匯入');
-      const rows = list.filter(o => o.on && imReady(o)), ov = busyOverlay(`匯入 ${rows.length} 筆缺失中…`), log = { set textContent(t) { ov.set(t); } }; let n = 0, np = 0;
-      const lost = [];                                 // 沒傳上去的照片：[{id, z, path}]
+      const rows = sent || list.filter(o => o.on && imReady(o)), ov = busyOverlay(`匯入 ${rows.length} 筆缺失中…`), log = { set textContent(t) { ov.set(t); } }; n0 = n;
       const putPhotos = async (id, zs) => {
-        for (const z of zs) { const path = newPhotoPath(id, 'before'); try { await uploadPhoto(id, 'before', await compressImage(await z.async('blob')), path); np++; } catch (e) { console.warn(e); lost.push({ id, z, path }); } }
+        for (const [i, z] of zs.entries()) { const path = opts.photoPath ? opts.photoPath(id, i) : newPhotoPath(id, 'before'); try { await uploadPhoto(id, 'before', await compressImage(await z.async('blob')), path, !!opts.photoPath); np++; } catch (e) { console.warn(e); lost.push({ id, z, path }); } }
       };
       try {
       const recOf = o => ({ inspect_type_id: o.inspect_type_id, building_id: o.building_id, floor: o.floor, unit_id: o.unit_id,
         space_id: o.space_id, category_id: o.category_id, item_id: o.item_id, repair_method_id: o.repair_method_id,
         fix_vendor_id: o.fix_vendor_id, resp_vendor_id: o.resp_vendor_id, description: o.description });
       // 轉檔結果：缺失一次全部寫入（失敗就一筆都不寫），再逐筆上傳照片
-      const ids = opts.insertAll ? await opts.insertAll(rows.map(recOf)) : null;
+      if (opts.insertAll) sent = rows;                 // 沒收到回應時，重試要送一模一樣的內容
+      const ids = opts.insertAll ? await opts.insertAll(rows.map(recOf)).catch(e => { if (!isNetErr(e)) sent = null; throw e; }) : null; sent = null;
       if (ids) {
         rows.forEach(o => { o.on = false; o.done = true; });
         for (const [i, o] of rows.entries()) {
@@ -218,9 +221,9 @@ function imMountPreview(out, list, onDone, opts = {}) {
           repair_method_id: o.repair_method_id, fix_vendor_id: o.fix_vendor_id, resp_vendor_id: o.resp_vendor_id,
           description: o.description, status: 'todo', created_by: S.user.id };
         o.client_id = o.client_id || uuid();
-        const { row } = await insertDefect(rec, o.client_id).catch(e => { throw new Error(`第 ${list.indexOf(o) + 2} 列：` + errMsg(e) + `（前 ${n} 筆已匯入，再按一次會從這裡接著匯入）`); });
+        const { row } = await insertDefect(rec, o.client_id).catch(e => { throw new Error(`第 ${list.indexOf(o) + 2} 列：` + errMsg(e) + `（已匯入 ${n} 筆，再按一次會從這裡接著匯入）`); });
         o.on = false; o.done = true; n++;             // 缺失建好就算這列完成，照片失敗另外補傳，再按一次才不會重複建
-        await putPhotos(row.id, o.photoFiles); log.textContent = `匯入中… ${n}／${rows.length} 筆，照片 ${np} 張`;
+        await putPhotos(row.id, o.photoFiles); log.textContent = `匯入中… ${n - n0}／${rows.length} 筆，照片 ${np} 張`;
       }
       } catch (e) { ov.close(); paint(); throw e; }
       ov.close();
@@ -229,7 +232,7 @@ function imMountPreview(out, list, onDone, opts = {}) {
       if (lost.length) {                               // 照片沒傳完：留在這裡可以補傳
         const w = el('div', 'banner warn', `有 ${lost.length} 張照片沒傳上去（缺失已建立）。網路好的時候按下面補傳；離開這頁就只能到各筆缺失補。`), b = el('button', 'btn block', `補傳 ${lost.length} 張照片`);
         b.onclick = () => guard(b, async () => {
-          for (const x of lost.slice()) { await uploadPhoto(x.id, 'before', await compressImage(await x.z.async('blob')), x.path, true); lost.splice(lost.indexOf(x), 1); }
+          for (const x of lost.slice()) { await uploadPhoto(x.id, 'before', await compressImage(await x.z.async('blob')), x.path, true); lost.splice(lost.indexOf(x), 1); b.dataset.left = lost.length; }
           w.remove(); b.remove(); toast('照片都補傳好了');
         });
         out.append(w, b); return;                      // 先不重畫清單，補傳按鈕才不會不見

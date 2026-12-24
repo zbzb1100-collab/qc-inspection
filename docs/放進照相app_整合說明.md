@@ -22,6 +22,8 @@
 |---|---|---|---|
 | `qc-save-file` | 匯出 Excel／PDF、下載範本、完整同步前的備份 | `id, name, mime, size, part, parts, data`（data 是 base64，大檔分段，part 從 1 開始） | 同一個 id 收齊 parts 段，**每段各自解碼**後接起來存檔或開分享畫面，再呼叫 `QC.reply` |
 | `qc-camera` | 按「用 app 相機拍」 | `kind`（`before` 修繕前／`after` 修繕後）、`defectId` | 開相機，拍好呼叫 `QC.addPhotos` |
+| `qc-form-open` | 打開一筆缺失（有接 camera 才會發） | `defectId, canBefore, canAfter` | 手上有還沒放進去的照片就在這時補送 |
+| `qc-photos-result` | `QC.addPhotos` 做完 | `kind, n`（放進幾張） | `n` 是 0 就保留原照片，等下一次 `qc-form-open` 再送 |
 | `qc-open-url` | 看驗屋報告原檔 | `url`（8 小時有效的私人網址） | 用系統瀏覽器或 PDF 檢視器開 |
 
 `qc-save-file` 一定要回覆，120 秒沒回覆網頁會當作沒存成功；完整同步也會因此停下來，不會在沒有備份的情況下刪東西。
@@ -35,7 +37,11 @@
 | `QC.back()` | 手機返回鍵：關掉最上面一層，或從填寫頁回選戶。回傳 `false` 表示沒有東西可關，由 app 決定要不要離開 |
 | `QC.setSession({access_token, refresh_token})` | 之後兩邊改用同一個 Supabase 專案時，直接帶入登入狀態 |
 
-照片放不進去時（沒開表單、已結案、廠商帳號拍修繕前），`QC.addPhotos` 會回傳 0，請保留原照片。
+`injectJavaScript` 拿不到回傳值，所以結果一律用 `qc-photos-result` 訊息告訴 app。放不進去的情況：沒開表單、已結案、新增中的缺失拍修繕後、廠商帳號拍修繕前。
+
+開相機後網頁可能被手機系統收掉重載。照片請先留在 app，收到 `qc-photos-result` 而且 `n` 大於 0 才算交出去；網頁重載後使用者按「接著填」，會再發一次 `qc-form-open`。
+
+注入前網頁可能還沒載完，每次都先判斷 `window.QC` 在不在。
 
 ## react-native-webview 要設的
 
@@ -55,14 +61,14 @@
 ```
 
 - **權限**：iOS 的 `Info.plist` 要有 `NSCameraUsageDescription`、`NSPhotoLibraryUsageDescription`。沒有的話，按網頁裡的「拍照」整個 app 會閃退。要存進相簿再加 `NSPhotoLibraryAddUsageDescription`。Android 要有 `CAMERA` 權限，並在開網頁前先問過使用者。
-- **Android 返回鍵**：攔下返回鍵，注入 `window.ReactNativeWebView.postMessage(JSON.stringify({type:'back', done: QC.back()})); true;`，收到 `done:false` 才離開。
+- **Android 返回鍵**：攔下返回鍵，注入 `window.ReactNativeWebView.postMessage(JSON.stringify({type:'back', done: !!(window.QC && QC.back())})); true;`，收到 `done:false` 才離開。
 - **鍵盤**：Android 用 `adjustResize`，輸入框才不會被蓋住。
 - **安全區域**：網頁已自己避開瀏海和底部橫條，WebView 請鋪滿，不要再加一層 SafeAreaView，不然會空兩次。
 
 ## 網頁端已經處理的
 
 - 表單填到一半被系統關掉：重開後最上面會出現「接著填」，文字、選項、還沒上傳的照片都在，保留 7 天，存在那台手機上。
-- 網路斷線重送：缺失和照片都不會重複（需要執行 `28_速度與防呆.sql`）。
+- 網路斷線重送：缺失和照片都不會重複（資料庫要先執行 `28_速度與防呆.sql`）。
 - 儲存仍然需要網路。沒有訊號時內容會留在草稿，恢復後要自己按儲存，不會自動補傳。
 
 ## 上架前請用真機試一輪

@@ -32,6 +32,16 @@ async function openDefect(row, c) {
   ctx = c || {};
   // 點開的缺失是別的案場的：清單換成那個案場的（各案場一份）
   if (row && row.site_id && row.site_id !== S.sel.siteId) { setSite(row.site_id); toast(`已切換到案場「${M.name('sites', row.site_id)}」`); }
+  // 這筆有上次沒存完的草稿（沒按「接著填」、直接從清單點進來）：一樣帶回來，不能默默丟掉
+  if (row && !ctx.draft) {
+    const mine = ctx, hit = Draft.mine().find(([, d]) => d.cur.id === row.id || (row.client_id && d.cur.client_id === row.client_id));
+    if (hit && row.status === 'closed') Draft.drop(hit[0]);
+    else if (hit) {
+      const photos = await Draft.photos(hit[0]); if (ctx !== mine) return;      // 等的時候又點了別筆
+      ctx.draft = { key: hit[0], cur: hit[1].cur, ui: hit[1].ui || {}, photos };
+      toast(hit[1].cur.id && hit[1].cur.updated_at !== row.updated_at ? '帶回上次沒存完的內容；這筆之後有人改過，請看一下再儲存' : '這筆有上次沒存完的內容，已經帶回來了');
+    }
+  }
   const base = row ? { ...row } : {
     ...ctx.create, status: 'todo', space_id: null, category_id: null, item_id: null,
     repair_method_id: null, fix_vendor_id: null, resp_vendor_id: null,
@@ -42,7 +52,7 @@ async function openDefect(row, c) {
   cur = base;
   cur.before = []; cur.after = []; cur.sign = []; cur.removed = []; cur.trash = [];
   cur.respTouched = !!row && row.resp_vendor_id !== row.fix_vendor_id;
-  cur.draftKey = dr ? dr.key : row ? 'd' + row.id : base.client_id;
+  cur.draftKey = dr ? dr.key : row ? 'd' + row.id + '_' + S.user.id : base.client_id;
   $('sheet').hidden = false; $('sheet').querySelector('.panel').scrollTop = 0; $('draftbar').hidden = true;
   sheetOff(); sheetOff = openLayer(sheetCancel);
   paintSheet(); cur.snap = formSnap();
@@ -53,6 +63,7 @@ async function openDefect(row, c) {
     DRAFT_UI.forEach(i => { if (dr.ui[i]) $(i).value = dr.ui[i]; });
     if (dr.ui['sh-reason'] && cur.status === 'todo') { $('sh-reason').hidden = false; $('sh-nofix-go').hidden = false; }
   }
+  if (appCfg().camera) appPost({ type: 'qc-form-open', defectId: cur.id || null, canBefore: canAddPhoto('before'), canAfter: !!cur.id && canAddPhoto('after') });   // app 手上有還沒放進來的照片時可以補送
   if (row) await loadSheetPhotos();
 }
 async function loadSheetPhotos() {
@@ -273,7 +284,7 @@ function photoBox(box, arr, kind) {
 }
 const canAddPhoto = kind => !!cur && !sheetBusy && cur.status !== 'closed' && !(isVendor() && (kind === 'before' || cur.status !== 'todo'));
 // 放照片進目前的表單（選檔、拍照、照相 app 都走這裡）；回傳放進幾張
-async function addPhotoFiles(files, kind) {
+async function addPhotoFiles(files, kind, onAdded) {
   if (!canAddPhoto(kind)) return 0;
   const me = cur; let n = 0;
   if (files.length > PHOTO_PICK_MAX) { toast(`一次最多選 ${PHOTO_PICK_MAX} 張，已取前 ${PHOTO_PICK_MAX} 張`); files = files.slice(0, PHOTO_PICK_MAX); }
@@ -288,7 +299,7 @@ async function addPhotoFiles(files, kind) {
     } catch (e) { toast(errMsg(e)); }
   }
   if (cur !== me) return n;
-  paintPhotos(); saveDraft();
+  paintPhotos(); saveDraft(); if (onAdded) onAdded(n);      // 已放進表單、存進草稿，之後的標註不影響
   for (const [i, p] of added.entries()) {
     const b = await openAnnotate(p.blob, added.length > 1 ? `第 ${i + 1}／${added.length} 張` : '');   // 拍完先標註
     if (cur !== me) return n;
@@ -305,13 +316,14 @@ function collect() {
 }
 const sameVal = (a, b) => (a ?? null) === (b ?? null) || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 1e-3 && !Number.isInteger(b)) || String(a ?? '') === String(b ?? '');
 // 帶版本號更新。0 筆＝有人先改了；但也可能是上次其實有存成功、只是沒收到回應，內容一樣就當作成功
-async function updateDefect(patch) {
+async function updateDefect(patch, again) {
   const { data, error } = await sb.from('defects').update(patch).eq('id', cur.id).eq('updated_at', cur.updated_at).select();
-  if (error) throw error;
-  if (data.length) return data[0];
+  if (error) { if (isNetErr(error)) cur.lostAck = true; throw error; }
+  if (data.length) { cur.lostAck = false; return data[0]; }
   const now = await sb.from('defects').select('*').eq('id', cur.id); if (now.error) throw now.error;
   const r = now.data[0]; if (!r) throw new Error('這筆缺失已經被刪除了');
   if (r.updated_by === S.user.id && Object.keys(patch).every(k => k === 'reopen_reason' || sameVal(r[k], patch[k]))) return r;
+  if (cur.lostAck && !again && r.updated_by === S.user.id) { cur.updated_at = r.updated_at; return updateDefect(patch, true); }   // 改的人就是自己：上次其實有存到，之後又補了內容
   throw new Error('這筆剛剛被別人修改過，請按「取消」關閉後重新打開再改');
 }
 async function persist(needFull = true) {
@@ -393,6 +405,7 @@ $('sh-fixed').onclick = e => sheetGuard(e.currentTarget, async () => {
 });
 $('sh-pass').onclick = e => sheetGuard(e.currentTarget, async () => {
   await persist();
+  if (cur.status === 'closed') return done('已結案');      // 上次其實有存成功，只是沒收到回應
   const nf = isNofix(cur), ct = nf ? '不修' : null, cr = nf ? cur.close_reason : null;
   const toSign = () => setStatus({ status: 'signing', close_type: ct, close_reason: cr }).then(() => done((nf ? '已確認不修' : '複驗合格') + '，等客戶簽認'));
   if (signLeft()) return toSign();
@@ -405,6 +418,7 @@ $('sh-pass').onclick = e => sheetGuard(e.currentTarget, async () => {
 });
 $('sh-signgo').onclick = e => sheetGuard(e.currentTarget, async () => {
   await persist();                             // 先把內容存好，再請客戶簽名
+  if (cur.status === 'closed' && !cur.signed) return done('已結案');
   if (cur.signed && cur.signed.snap !== fieldSnap()) cur.signed = null;               // 簽完又改了內容：要重新簽
   if (!cur.signed) {
     const blob = await openSignPad(); if (!blob) return;
@@ -413,7 +427,7 @@ $('sh-signgo').onclick = e => sheetGuard(e.currentTarget, async () => {
   const g = cur.signed;                        // 上傳失敗時簽名留著，再按一次直接重傳，不用請客戶重簽
   try {
     if (!g.row) { const again = !!g.tried; g.tried = true; g.row = await uploadPhoto(cur.id, 'sign', g.blob, g.path, again); }
-    await setStatus({ status: 'closed', close_type: cur.close_type || '複驗合格', close_reason: cur.close_reason || null, signed_name: $('sh-signname').value.trim() || null, signed_date: $('sh-signdate').value || today() });
+    if (cur.status !== 'closed') await setStatus({ status: 'closed', close_type: cur.close_type || '複驗合格', close_reason: cur.close_reason || null, signed_name: $('sh-signname').value.trim() || null, signed_date: $('sh-signdate').value || today() });
   } catch (er) { throw new Error('簽名已保留，請再按一次「客戶簽名，結案」重傳（' + errMsg(er) + '）'); }
   await recordSign([cur], cur.signed_name || null, cur.signed_date || today(), g.path, { [cur.id]: ctx.no });
   done('客戶已簽認，結案');

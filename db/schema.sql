@@ -1939,6 +1939,10 @@ create policy settings_import_logs_insert on public.settings_import_logs for ins
 -- 5. 後台「合併」改成一次完成，已結案的缺失也能改掛。
 -- 6. 刪除缺失、報告時，照片和 PDF 檔案也能一起刪掉。
 
+-- 整支一次完成：中間有錯就全部退回；等別人存檔最多等 5 秒，等不到會報錯，再按一次 Run 即可
+begin;
+set local lock_timeout = '5s';
+
 -- ---------- 小函式 ----------
 create or replace function public.my_site_ids() returns bigint[]        -- 目前帳號可用的案場
 language sql stable security definer set search_path = public as $$
@@ -2085,7 +2089,7 @@ create or replace function public.check_defect_site() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare ins boolean := tg_op = 'INSERT';
 begin
-  if auth.uid() is null then return new; end if;
+  if auth.uid() is null or current_setting('app.list_merge', true) = 'on' then return new; end if;   -- 後台合併時逐筆檢查略過（合併函式自己檢查過了）
   if (new.inspect_type_id is not null and not exists (select 1 from public.inspect_types where id = new.inspect_type_id and site_id = new.site_id))
      or (new.space_id is not null and not exists (select 1 from public.spaces where id = new.space_id and site_id = new.site_id))
      or (new.category_id is not null and not exists (select 1 from public.categories where id = new.category_id and site_id = new.site_id))
@@ -2244,8 +2248,9 @@ begin
 
   perform set_config('app.list_merge', 'on', true);
   if p_table = 'vendors' then
-    update public.defects set fix_vendor_id = p_to where fix_vendor_id = p_from;
-    update public.defects set resp_vendor_id = p_to where resp_vendor_id = p_from;
+    update public.defects set fix_vendor_id = case when fix_vendor_id = p_from then p_to else fix_vendor_id end,
+                              resp_vendor_id = case when resp_vendor_id = p_from then p_to else resp_vendor_id end
+     where fix_vendor_id = p_from or resp_vendor_id = p_from;
     insert into public.category_vendors (site_id, category_id, vendor_id, sort)
       select site_id, category_id, p_to, sort from public.category_vendors where vendor_id = p_from on conflict do nothing;
     delete from public.category_vendors where vendor_id = p_from;
@@ -2271,3 +2276,37 @@ begin
 end $$;
 revoke all on function public.merge_list_item(text, bigint, bigint) from public, anon;
 grant execute on function public.merge_list_item(text, bigint, bigint) to authenticated;
+
+-- ---------- 報告轉檔匯入：斷線重按時接著補照片 ----------
+alter table public.report_jobs add column if not exists imported_ids bigint[];   -- 這份報告匯入時建立的缺失編號
+create or replace function public.import_report_job(p_job bigint, p_rows jsonb) returns bigint[]
+language plpgsql security invoker set search_path = public as $$
+declare j record; r jsonb; nid bigint; ids bigint[] := '{}';
+begin
+  if not public.is_staff() then raise exception '只有內部人員可以匯入'; end if;
+  select * into j from public.report_jobs where id = p_job for update;
+  if not found then raise exception '找不到這份報告'; end if;
+  if j.status = 'imported' and j.imported_by = auth.uid() and array_length(j.imported_ids, 1) = jsonb_array_length(p_rows)
+     and j.imported_at > now() - interval '1 day' then return j.imported_ids; end if;      -- 上次其實有匯入成功、只是手機沒收到回應：把那次的編號還給他，接著補照片
+  if j.status = 'imported' then raise exception '這份報告已經匯入過了'; end if;
+  if j.status <> 'done' then raise exception '這份報告還沒轉檔完成'; end if;
+  if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) = 0 then raise exception '沒有要匯入的缺失'; end if;
+  for r in select * from jsonb_array_elements(p_rows) loop
+    insert into public.defects (site_id, inspect_type_id, building_id, floor, unit_id, space_id, category_id, item_id,
+                                repair_method_id, fix_vendor_id, resp_vendor_id, description, status, created_by)
+    values (j.site_id, (r->>'inspect_type_id')::bigint, (r->>'building_id')::bigint, r->>'floor', (r->>'unit_id')::bigint,
+            (r->>'space_id')::bigint, (r->>'category_id')::bigint, (r->>'item_id')::bigint, (r->>'repair_method_id')::bigint,
+            (r->>'fix_vendor_id')::bigint, (r->>'resp_vendor_id')::bigint, r->>'description', 'todo', auth.uid())
+    returning id into nid;
+    ids := ids || nid;
+  end loop;
+  perform set_config('app.report_import', 'on', true);
+  update public.report_jobs set status = 'imported', imported_by = auth.uid(), imported_at = now(), imported_ids = ids where id = p_job;
+  perform set_config('app.report_import', 'off', true);
+  return ids;
+end $$;
+revoke all on function public.import_report_job(bigint, jsonb) from public, anon;
+grant execute on function public.import_report_job(bigint, jsonb) to authenticated;
+
+commit;
+notify pgrst, 'reload schema';

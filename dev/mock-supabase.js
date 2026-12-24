@@ -16,6 +16,7 @@
   T.plans = []; T.plan_spaces = []; T.unit_spaces = []; T.defects = []; T.defect_photos = []; T.report_jobs = [];
   T.profiles = [{ id: 'u-admin', name: '管理員', email: 'boss@x.com', role: 'admin', active: true, created_at: '2026-01-01' },
     { id: 'u-staff', name: '王小明', email: 'staff@x.com', role: 'user', active: true, created_at: '2026-01-02' }];
+  let tick = 0;
   const files = {};            // storage: bucket/path -> Blob
   let session = null; let me = null;
   const png = () => { const c = document.createElement('canvas'); c.width = 300; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 300, 200); g.strokeRect(10, 10, 280, 180); return c.toDataURL('image/png'); };
@@ -56,9 +57,12 @@
         }
         out = list.map(p => { const defaults = table === 'defects' ? { status: 'todo', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), updated_by: null } : {}; const defA = ['sites', 'inspect_types', 'buildings', 'units', 'spaces', 'categories', 'items', 'vendors', 'repair_methods'].includes(table) ? { active: true } : {}; return ins(table, { ...defA, ...defaults, ...p }); });
       } else if (st.op === 'update') {
-        out = rows.filter(match); out.forEach(r => {
+        out = rows.filter(match);
+        if (table === 'defects' && out.some(r => r.status === 'closed' && st.payload.status !== 'todo')) return { data: null, error: { code: 'P0001', message: '已結案的缺失不能修改' } };   // 同 lock_closed_defect
+        out.forEach(r => {
           Object.assign(r, st.payload);
-          if (table === 'defects') { r.updated_at = new Date().toISOString(); r.updated_by = me;
+          if (table === 'defects') { r.updated_at = new Date().toISOString().replace('Z', String(tick = (tick + 1) % 1000).padStart(3, '0') + 'Z');      // 微秒，跟正式的一樣每次都不同
+            r.updated_by = me;
             if (st.payload.status === 'fixed') { r.fixed_by = me; r.fixed_at = r.updated_at; }
             if (st.payload.status === 'closed') { r.closed_by = me; r.closed_at = r.updated_at; } }
         });
@@ -113,9 +117,11 @@
     if (name !== 'import_report_job') return { data: null, error: { message: 'Could not find the function public.' + name } };
     const j = (T.report_jobs || []).find(x => x.id === args.p_job);
     if (!j) return { data: null, error: { message: '找不到這份報告' } };
+    if (j.status === 'imported' && j.imported_by === me && (j.imported_ids || []).length === args.p_rows.length && !window.__noClientId) return { data: j.imported_ids, error: null };
     if (j.status === 'imported') return { data: null, error: { message: '這份報告已經匯入過了' } };
     const ids = args.p_rows.map(r => ins('defects', { ...r, site_id: j.site_id, status: 'todo', created_by: me, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }).id);
-    Object.assign(j, { status: 'imported', imported_by: me, imported_at: new Date().toISOString() });
+    Object.assign(j, { status: 'imported', imported_by: me, imported_at: new Date().toISOString(), imported_ids: ids });
+    if (window.__net && window.__net('rpc', name) === 'after') return { data: null, error: { message: 'TypeError: Failed to fetch' } };
     return { data: ids, error: null };
   }
   window.__mockSb = { from: builder, storage, auth, functions, rpc };

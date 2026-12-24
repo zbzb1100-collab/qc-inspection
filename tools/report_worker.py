@@ -93,7 +93,9 @@ def lists_for(api, job):
     sname = {s['id']: s['name'] for s in spaces}
     uniq = lambda xs: list(dict.fromkeys(xs))
     return {
-        'buildings': [{'name': b['name'], 'floors': b['floors'], 'units': [u['code'] for u in units if u['building_id'] == b['id']]} for b in blds],
+        'buildings': [{'name': b['name'], 'floors': b['floors'], 'units': [u['code'] for u in units if u['building_id'] == b['id']],
+                       # 只在某幾層的戶別
+                       'unit_floors': {u['code']: u['floors'] for u in units if u['building_id'] == b['id'] and u.get('floors')}} for b in blds],
         'spaces': uniq(s['name'] for s in spaces),
         'unit_spaces': uniq(sname[r['space_id']] for r in us if r['space_id'] in sname),   # 這一戶勾選的空間別（有設定時優先用）
         'cats': [{'name': c['name'], 'items': [i['name'] for i in items if i['category_id'] == c['id']],
@@ -147,6 +149,9 @@ def check(wd, quiet=False):
             if not b or r['樓層'] not in b['floors'] or r['戶別'] not in b['units']: errs.append(f'{tag} {r["棟別"]} {r["樓層"]} {r["戶別"]} 不在系統的棟別／樓層／戶別裡')
             elif '戶別依報告改為' not in r['對應備註']: errs.append(f'{tag} 戶別跟上傳時選的不同，「對應備註」要寫「戶別依報告改為…（上傳時選…）」')
             else: warns.append(f'{tag} 戶別依報告改為 {r["棟別"]} {r["樓層"]} {r["戶別"]}')
+        ub = next((b for b in L['buildings'] if b['name'] == r['棟別']), None)
+        uf = (ub or {}).get('unit_floors', {}).get(r['戶別'])
+        if uf and r['樓層'] not in uf: warns.append(f'{tag} {r["棟別"]} {r["戶別"]} 只在 {"、".join(uf)}，不在 {r["樓層"]}（預覽時要重選戶別）')
         if r['空間'] and r['空間'] not in L['spaces']: warns.append(f'{tag} 空間「{r["空間"]}」不在清單（預覽時會變黃色待補選）')
         c = cats.get(r['工項'])
         if r['工項'] and not c: warns.append(f'{tag} 工項「{r["工項"]}」不在清單')

@@ -13,7 +13,12 @@ function bodySize(b) {
 }
 function timedFetch(input, init = {}) {
   const url = String((input && input.url) || input), file = /\/storage\/v1\/object\//.test(url) && !/\/sign\//.test(url), up = file && /^(POST|PUT)$/i.test(init.method || '');
-  const ms = up ? 60e3 + bodySize(init.body) / 20 : file ? 180e3 : 30e3;
+  const ms = up ? 60e3 + bodySize(init.body) / 20 : file ? 180e3 : /\/auth\/v1\/token/.test(url) ? 12e3 : 30e3;
+  // 已登入卻只帶公開金鑰＝登入憑證過期、又連不上換不了新的：不要用訪客身分送出去，直接當作連不上
+  if (/\/(rest|storage|functions)\/v1\//.test(url) && !/\/object\/sign\/.*token=/.test(url) && S.user) {
+    const au = new Headers(init.headers || {}).get('Authorization');
+    if (au === 'Bearer ' + window.QC_CONFIG.key) return Promise.reject(new DOMException('連線逾時', 'TimeoutError'));
+  }
   const ac = new AbortController(), h = setTimeout(() => ac.abort(new DOMException('連線逾時', 'TimeoutError')), ms);
   if (init.signal) init.signal.addEventListener('abort', () => ac.abort(init.signal.reason), { once: true });
   return fetch(input, { ...init, signal: ac.signal }).catch(e => { clearTimeout(h); throw e; });   // 收到回應後時限繼續算到內容收完；收完才到時沒有影響
@@ -21,6 +26,13 @@ function timedFetch(input, init = {}) {
 const sb = window.supabase.createClient(window.QC_CONFIG.url, window.QC_CONFIG.key, {
   auth: { persistSession: true, autoRefreshToken: true }, global: { fetch: timedFetch }
 });
+
+// 登入憑證過期又連不上時，supabase 每個動作都會先重試換憑證 25 秒以上、而且一個排一個；這裡最多等 8 秒就回報
+if (sb.auth.getSession) {
+  const real = sb.auth.getSession.bind(sb.auth); let going = null;
+  const down = () => ({ data: { session: null }, error: Object.assign(new Error('連線逾時'), { name: 'AuthRetryableFetchError', status: 0 }) });
+  sb.auth.getSession = () => { going = going || real().finally(() => { going = null; }); let h; return Promise.race([going, new Promise(r => { h = setTimeout(() => r(down()), 8000); })]).finally(() => clearTimeout(h)); };
+}
 
 // ---- 全域狀態 ----
 const S = {
@@ -55,7 +67,7 @@ const OPT_TABLES = ['unit_spaces', 'user_sites', 'user_vendors', 'zones'];
 async function loadMaster() {
   const names = MASTER_TABLES.concat(OPT_TABLES);
   const got = await Promise.all(names.map(t => fetchTable(t).then(rows => ({ rows }), error => {
-    if (OPT_TABLES.includes(t) && !isNetErr(error) && !/timeout|JWT/i.test(error.message || '')) return { rows: [], none: true };
+    if (OPT_TABLES.includes(t) && isNoTable(error)) return { rows: [], none: true };      // 只有明確是「沒有這張表」才算
     if (isNetErr(error)) throw error;
     throw new Error(t + '：' + (error.message || error));
   })));
@@ -150,12 +162,16 @@ function fillSelect(sel, rows, current, firstLabel, label = r => r.name ?? r.cod
   rows.forEach(r => { const o = el('option', null, label(r)); o.value = r.id; sel.appendChild(o); });
   sel.value = current == null ? '' : String(current);
 }
+// 雲端閘道回的錯誤頁（502／503／504）：不是資料庫的回答，也不知道有沒有存到
+const isGateErr = e => !(e && e.code) && /<html|<!doctype|Bad Gateway|Service (Temporarily )?Unavailable|Gateway Time-?out|is not valid JSON|Unexpected token/i.test((e && e.message) || '');
 // 網路斷線或逾時：不知道雲端到底有沒有收到
-const isNetErr = e => /Failed to fetch|NetworkError|Load failed|network connection|TimeoutError|AbortError|aborted|連線逾時|fetch failed/i.test(((e && e.name) || '') + ' ' + ((e && e.message) || e));
+const isNoTable = e => !!e && (['42P01', 'PGRST205'].includes(e.code) || /relation .* does not exist|Could not find the table/i.test(e.message || ''));
+const isNetErr = e => isGateErr(e) || /Failed to fetch|NetworkError|Load failed|network connection|TimeoutError|AbortError|aborted|連線逾時|fetch failed/i.test(((e && e.name) || '') + ' ' + ((e && e.message) || e));
 const isDup = e => !!e && (e.code === '23505' || /duplicate key|unique constraint/i.test(e.message || ''));
 function errMsg(e) {
   const m = (e && (e.message || e.error_description)) || String(e);
   if (/連線逾時|TimeoutError|AbortError|aborted/i.test(m)) return '網路太慢，雲端沒有回應，請再試一次。';
+  if (isGateErr(e)) return '雲端暫時沒有回應，請稍後再試一次。';
   if (isNetErr(e)) return '連不上雲端，請確認網路。';
   if (/statement timeout/i.test(m)) return '雲端忙不過來，請再試一次；一直這樣請縮小查詢範圍。';
   if (/JWT expired|invalid JWT|JWT/i.test(m)) { if (typeof needRelogin === 'function') needRelogin(); return '登入已過期，請重新登入。'; }

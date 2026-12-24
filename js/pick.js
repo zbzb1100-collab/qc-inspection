@@ -203,8 +203,10 @@ function drawUnitSign() {   // 整戶一次簽認：客戶通常是對整張清�
   const box = $('unitsign'); box.innerHTML = '';
   // 上次簽名後沒傳完的：先把剩下的傳完（用剛才那張簽名），不用請客戶重簽
   const signs = S.unitSigns || (S.unitSigns = {}), key = fillKey();      // 每戶各記各的，切到別戶再回來還在
-  const pend = signs[key] && S.unitDefects.some(d => signs[key].left.includes(d.id) && d.status === 'signing') ? signs[key] : null;
-  const rows = S.unitDefects.filter(d => pend ? d.status === 'signing' && pend.left.includes(d.id) : d.status === 'signing');
+  // 送出過的那筆如果已經是結案，也要留著：重試時會確認是不是這次存成功的，補進簽認紀錄
+  const inPend = (p, d) => p.left.includes(d.id) && (d.status === 'signing' || (d.status === 'closed' && !!p.paths[d.id]));
+  const pend = signs[key] && S.unitDefects.some(d => inPend(signs[key], d)) ? signs[key] : null;
+  const rows = S.unitDefects.filter(d => pend ? inPend(pend, d) : d.status === 'signing');
   box.hidden = !rows.length || isVendor(); if (box.hidden) return;
   box.appendChild(el('b', null, pend ? `客戶已簽名，還有 ${rows.length} 筆沒傳上去` : `本戶有 ${rows.length} 筆待簽認`));
   // 簽名前讓客戶看清楚這次簽的是哪幾筆

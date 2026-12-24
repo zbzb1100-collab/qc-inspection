@@ -11,7 +11,8 @@ let nFail = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); 
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC', 'base64');
 const errors = [];
-async function open(setup, init) {
+const SITE = 'https://qc.test/';      // 用真的網址形式開（file:// 重新整理時瀏覽器會隨機清掉 localStorage，測不準草稿）
+async function open(setup, init, query) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true }), page = await ctx.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -19,9 +20,10 @@ async function open(setup, init) {
   await page.addInitScript(mock);
   await page.addInitScript(() => { const T = window.__db.T; T.plans.push({ id: 1, unit_id: 1, variant: '標準層', path: 'a.png' }); });
   if (setup) await page.addInitScript(setup);
-  await page.route('**/*', r => { const u = r.request().url(); if (/^(file|blob|data):/.test(u)) return r.continue();
+  await page.route('**/*', r => { const u = r.request().url(); if (/^(blob|data):/.test(u)) return r.continue();
+    if (u.startsWith(SITE)) { const f = new URL(u).pathname.slice(1) || 'index.html'; return r.fulfill({ contentType: (f.endsWith('html') ? 'text/html' : f.endsWith('css') ? 'text/css' : 'application/javascript') + '; charset=utf-8', body: fs.readFileSync(root + f) }); }
     const k = Object.keys(src).find(k => u.includes(k)); return r.fulfill(k ? { contentType: 'application/javascript', body: fs.readFileSync(src[k], 'utf8') } : { contentType: 'text/css', body: '' }); });
-  await page.goto('file://' + root + 'index.html');
+  await page.goto(SITE + (query || ''));
   return page;
 }
 const login = async (page, email = 'boss@x.com') => { await page.fill('#l-email', email); await page.fill('#l-pass', 'pw'); await page.click('#l-go'); await page.waitForSelector('#app:not([hidden])'); };
@@ -106,7 +108,7 @@ const T = {
     ok(r.c === 2 && r.rec.length === 1 && r.rec[0].join() === '1', '第 2 筆斷線：已完成的有留簽認紀錄'); ok((await page.textContent('#unitsign')).includes('重試剩下'), '出現「重試剩下」，不用重簽');
     await db(page, () => { window.__net = null; }); await page.click('#unitsign .btn.block'); await page.waitForTimeout(500);
     r = await db(page, () => ({ c: window.__db.T.defects.filter(d => d.status === 'closed').length, ids: window.__db.T.sign_records.flatMap(x => x.defect_ids).sort().join(), p: window.__db.T.defect_photos.length }));
-    ok(r.c === 3 && r.p === 3 && /2.*3|3/.test(r.ids), `重試後 3 筆都結案、簽名不重複（簽認紀錄涵蓋 ${r.ids}）`);
+    ok(r.c === 3 && r.p === 3 && r.ids === '1,2,3', `重試後 3 筆都結案、簽名不重複（簽認紀錄涵蓋 ${r.ids}）`);
   },
   async 單筆簽認重試() {
     const page = await open(() => { const T = window.__db.T; T.inspect_types[0].need_sign = true; T.sign_records = []; T.defects = [{ id: 1, site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, status: 'signing', updated_at: '2026-01-01' }]; });
@@ -116,6 +118,43 @@ const T = {
     const b = await page.locator('#sp-canvas').boundingBox(); await page.mouse.move(b.x + 20, b.y + 40); await page.mouse.down(); await page.mouse.move(b.x + 200, b.y + 90, { steps: 6 }); await page.mouse.up(); await page.click('#sp-ok'); await page.waitForTimeout(300);
     ok((await tst(page)).includes('簽名已保留'), '簽名上傳失敗：簽名保留'); await page.click('#sh-signgo'); await page.waitForTimeout(400);
     ok(await page.locator('#signpad').isHidden() && await db(page, () => window.__db.T.defects[0].status) === 'closed', '再按一次直接完成，不用重簽');
+  },
+  async 整戶最後一筆沒回應() {
+    const page = await open(() => { const T = window.__db.T; T.inspect_types[0].need_sign = true; T.sign_records = [];
+      T.defects = [1, 2].map(i => ({ id: i, site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, status: 'signing', created_at: '2026-01-01', updated_at: '2026-01-01' })); });
+    await login(page); await toUnit(page); await db(page, () => { let n = 0; window.__net = (op, t) => op === 'update' && t === 'defects' && ++n === 2 ? 'after' : null; });
+    await page.click('#unitsign .btn.block'); const b = await page.locator('#sp-canvas').boundingBox(); await page.mouse.move(b.x + 20, b.y + 40); await page.mouse.down(); await page.mouse.move(b.x + 200, b.y + 90, { steps: 6 }); await page.mouse.up(); await page.click('#sp-ok'); await page.waitForTimeout(500);
+    ok(await page.locator('#unitsign .btn.block').first().isVisible(), '最後一筆沒收到回應：重試按鈕還在'); await page.click('#unitsign .btn.block'); await page.waitForTimeout(500);
+    const r = await db(page, () => [window.__db.T.sign_records.flatMap(x => x.defect_ids).sort().join(), window.__db.T.defect_photos.length, document.getElementById('unitsign').hidden]);
+    ok(r[0] === '1,2' && r[1] === 2 && r[2], '重試後簽認紀錄補齊，簽名沒有重複');
+  },
+  async 結案沒回應() {
+    const page = await open(() => { const T = window.__db.T; T.sign_records = []; T.inspect_types.push({ id: 5, name: '驗交屋', need_sign: true, sort: 5, active: true }); const d = { site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, updated_at: '2026-01-01' }; T.defects = [{ ...d, id: 1, status: 'fixed' }, { ...d, id: 2, inspect_type_id: 5, status: 'signing' }]; });
+    await login(page); await toUnit(page); await page.click('#dlist .item'); await page.waitForTimeout(200);
+    await db(page, () => { let n = 0; window.__net = (op, t) => op === 'update' && t === 'defects' && ++n === 2 ? 'after' : null; }); await page.click('#sh-pass'); await page.waitForTimeout(300); await page.click('#sh-pass'); await page.waitForTimeout(300);
+    ok(await page.locator('#sheet').isHidden(), '複驗結案沒收到回應，再按一次就完成'); await page.click('#dlist .btn.ghost.block'); await page.waitForTimeout(300); await page.click('#dlist .item'); await page.waitForTimeout(200);
+    await db(page, () => { let n = 0; window.__net = (op, t) => op === 'update' && t === 'defects' && ++n === 2 ? 'after' : null; }); await page.click('#sh-signgo'); const b = await page.locator('#sp-canvas').boundingBox(); await page.mouse.move(b.x + 20, b.y + 40); await page.mouse.down(); await page.mouse.move(b.x + 200, b.y + 90, { steps: 6 }); await page.mouse.up(); await page.click('#sp-ok'); await page.waitForTimeout(400);
+    await page.click('#sh-signgo'); await page.waitForTimeout(400); const r = await db(page, () => [window.__db.T.sign_records.length, window.__db.T.defect_photos.length, document.getElementById('sheet').hidden]);
+    ok(r[0] === 1 && r[1] === 1 && r[2], '簽名結案沒收到回應，再按一次：完成、有簽認紀錄、簽名 1 張');
+  },
+  async 從清單點開草稿() {
+    const one = () => { window.__db.T.defects = [{ id: 1, site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, status: 'todo', updated_at: '2026-01-01' }]; };
+    const page = await open(one); await login(page); await toUnit(page); await page.click('#dlist .item'); await page.waitForTimeout(200); await page.fill('#sh-desc', '沒存完'); await pic(page, 2, '#sh-afterphotos'); await page.waitForTimeout(500);
+    await page.reload(); await login(page, 'staff@x.com'); await toUnit(page); await page.click('#dlist .item'); await page.waitForTimeout(200); await page.click('#sh-desc'); await page.waitForTimeout(500);
+    ok(await page.inputValue('#sh-desc') === '', '別人點開同一筆：看不到我的草稿'); await page.click('#sh-cancel');
+    await page.reload(); await login(page); await toUnit(page); await page.click('#dlist .item'); await page.waitForTimeout(400);
+    ok(await page.inputValue('#sh-desc') === '沒存完' && await page.locator('#sh-afterphotos .ph').count() === 2, '不按「接著填」、直接從清單點開：內容和照片一樣帶回來');
+    await db(page, () => { let n = 0; window.__net = (op, t) => op === 'update' && t === 'defects' && !n++ ? 'after' : null; }); await page.click('#sh-save'); await page.waitForTimeout(200); await page.fill('#sh-desc', '沒存完，再補一句'); await page.click('#sh-save'); await page.waitForTimeout(500);
+    ok(await page.locator('#sheet').isHidden() && await db(page, () => window.__db.T.defects[0].description) === '沒存完，再補一句', '更新沒收到回應、又補了內容：不會誤說被別人改過');
+  },
+  async 匯入中斷() {
+    const page = await open(() => { const r = n => ({ 棟別: 'A棟', 樓層: '3F', 戶別: 'A1', 檢查類型: '交屋檢查', 空間: '全室', 工項: '01防水', 缺失內容: '有漏水或滲水情況', 照片: n + '.jpg', 缺失說明: n });
+      window.__db.T.units[1].floors = ['8F']; window.__db.T.report_jobs = [{ id: 7, site_id: 1, status: 'done', path: 'x/report.pdf', building_id: 1, floor: '3F', unit_id: 1, inspect_type_id: 1, created_by: 'u-admin', result: { rows: [r('1'), r('2')] } }]; });
+    await db(page, async () => { const c = document.createElement('canvas'); c.width = c.height = 9; const b = await new Promise(r => c.toBlob(r, 'image/jpeg')); window.__db.files['reports/x/photos/1.jpg'] = b; window.__db.files['reports/x/photos/2.jpg'] = b; });
+    await login(page); await page.click('#t-jobs'); await page.waitForTimeout(200); await page.selectOption('#job-bld', '1'); await page.selectOption('#job-floor', '3F');
+    ok(await page.locator('#job-unit option', { hasText: 'A2' }).count() === 0, '上傳報告：不在這層的戶別不會出現'); await page.click('button:has-text("確認匯入")'); await page.waitForTimeout(200);
+    await db(page, () => { let n = 0; window.__net = (op) => op === 'rpc' && !n++ ? 'after' : null; }); await page.click('#im-go'); await page.waitForTimeout(300); await db(page, () => { let n = 0; window.__net = op => op === 'upload' && !n++ ? 'before' : null; }); await page.click('#im-go'); await page.waitForTimeout(500);
+    ok(await db(page, () => window.__db.T.defects.length) === 2 && await page.locator('button:has-text("補傳 1 張")').isVisible(), '報告匯入沒收到回應：再按一次接著傳照片，缺失沒有重複'); await page.click('button:has-text("補傳 1 張")'); await page.waitForTimeout(300); ok(await db(page, () => window.__db.T.defect_photos.length) === 2, '照片補傳完成');
   },
   async 大量與多案場() {
     const page = await open(() => { const T = window.__db.T; T.sites.push({ id: 2, name: '第二案場', sort: 2, active: true }); T.buildings.push({ id: 9, site_id: 2, name: 'Z棟', floors: ['5F'], sort: 1, active: true }); T.units.push({ id: 9, building_id: 9, code: 'Z1', sort: 1, active: true });
@@ -139,6 +178,7 @@ const T = {
     await toUnit(page); await fill(page); await page.fill('#sh-desc', '過期測試'); await db(page, () => needRelogin()); await page.waitForTimeout(100);
     ok(await page.locator('#login.again').isVisible(), '登入過期：登入畫面蓋在上面'); await page.fill('#l-pass', 'pw'); await page.click('#l-go'); await page.waitForTimeout(300);
     ok(await page.locator('#login').isHidden() && await page.inputValue('#sh-desc') === '過期測試', '重新登入後，填到一半的內容還在'); await page.click('#sh-save'); await page.waitForTimeout(300); ok(await db(page, () => window.__db.T.defects.length) === 1, '接著存成功');
+    await db(page, () => needRelogin()); await page.fill('#l-email', 'staff@x.com'); await page.fill('#l-pass', 'pw'); await page.click('#l-go'); await page.waitForTimeout(400); await db(page, () => needRelogin()); ok(await page.locator('#login.again').isVisible(), '換人登入後再過期，登入畫面照樣會跳出來');
   },
   async 照相app() {
     const page = await open(() => { const T = window.__db.T; for (let i = 1; i <= 60; i++) T.defects.push({ id: i, site_id: 1, inspect_type_id: 1, building_id: 1, floor: '3F', unit_id: 1, space_id: 1, category_id: 1, item_id: 1, description: '說明'.repeat(i), status: 'todo', created_at: '2026-01-01', updated_at: '2026-01-01' }); },
