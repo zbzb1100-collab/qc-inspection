@@ -1,6 +1,13 @@
 /* 登入、畫面切換、啟動 */
 const SCREENS = ['pick', 'fill', 'report', 'jobs', 'admin'];
+let screenNow = '';
+navBack = () => {                                     // 沒有東西開著時按手機的返回：填寫頁回選戶，其他頁照瀏覽器的
+  if (screenNow !== 'fill' || $('app').hidden || !$('login').hidden) return false;
+  S.placing = null; show('pick'); return true;
+};
 function show(name) {
+  screenNow = name; if (name === 'fill') backPad();
+  drawDrafts();
   SCREENS.forEach(s => { $('s-' + s).hidden = s !== name; $('t-' + s).classList.toggle('on', s === name); });
   document.querySelector('main').scrollTop = 0;
   const b = S.sel && M.get('buildings', S.sel.bldId), u = S.sel && M.get('units', S.sel.unitId);
@@ -14,6 +21,7 @@ SCREENS.forEach(s => $('t-' + s).onclick = () => {
 });
 
 function showLogin(msg, ok) {
+  $('boot').hidden = true; $('login').classList.remove('again');
   $('app').hidden = true; $('login').hidden = false; $('l-err').textContent = msg || ''; $('l-err').classList.toggle('ok', !!ok); $('l-pass').value = '';
 }
 try { const m = localStorage.getItem('qc-email'); if (m) { $('l-email').value = m; $('l-remember').checked = true; } } catch (e) {}
@@ -25,6 +33,8 @@ $('login-form').onsubmit = async e => {
     const { data, error } = await sb.auth.signInWithPassword({ email: $('l-email').value.trim(), password: $('l-pass').value });
     if (error) { $('l-err').textContent = /Invalid login/i.test(error.message) ? '帳號或密碼錯誤' : errMsg(error); return; }
     try { if ($('l-remember').checked) localStorage.setItem('qc-email', $('l-email').value.trim()); else localStorage.removeItem('qc-email'); } catch (e) {}
+    if (S.user && $('login').classList.contains('again') && data.user.id === S.user.id) { $('login').hidden = true; $('login').classList.remove('again'); toast('已重新登入，剛才的內容還在'); return; }
+    if (S.user) resetApp();
     await enter(data.user);
   });
 };
@@ -45,7 +55,7 @@ $('apply-form').onsubmit = async e => {
         : /password/i.test(error.message) ? '密碼太簡單，至少要 6 碼。' : errMsg(error);
       return;
     }
-    if (data && data.session) await sb.auth.signOut();   // 申請完不要直接登入，等開通
+    if (data && data.session) await sb.auth.signOut({ scope: 'local' });   // 申請完不要直接登入，等開通
     ['a-name', 'a-pass', 'a-pass2'].forEach(id => { $(id).value = ''; });
     $('l-email').value = email; showApply(false);
     showLogin(`已送出申請（${email}）。請等管理者開通後，再用這組 Email 和密碼登入。`, true);
@@ -55,19 +65,40 @@ let logoutArm = 0;
 $('userbtn').onclick = async () => {
   const b = $('userbtn');
   if (!logoutArm) { logoutArm = setTimeout(() => { logoutArm = 0; b.textContent = S.profile ? S.profile.name || S.profile.email : ''; }, 3000); b.textContent = '登出？'; return; }
-  clearTimeout(logoutArm); logoutArm = 0; await sb.auth.signOut(); S.user = null; showLogin();
+  clearTimeout(logoutArm); logoutArm = 0; await logout(); showLogin();
 };
 
+// 只登出這台（scope: local）：同一個帳號在其他手機上的登入不受影響
+async function logout() { S.user = null; resetApp(); await sb.auth.signOut({ scope: 'local' }).catch(e => console.warn(e)); }
+function resetApp() {                                 // 換人登入：前一個人的表單和畫面都收掉（沒存完的已在草稿裡，本人再登入時看得到）
+  if (cur) { saveDraft(); cur.draftKey = 'none'; closeSheet(); }
+  S.unitSigns = {}; S.unitDefects = []; fillShown = ''; reportRows = [];
+}
+// 登入過期（換手機、被系統清掉）：登入畫面蓋在上面，下面正在填的表單不動，登入後接著做
+function needRelogin() {
+  if (!S.user || $('app').hidden || $('login').classList.contains('again')) return;
+  saveDraft();
+  $('login').classList.add('again'); $('login').hidden = false; $('l-pass').value = ''; $('login-form').hidden = false; $('apply-form').hidden = true;
+  $('l-err').textContent = '登入已過期，請重新登入。剛才填的內容還在。'; if (S.profile && S.profile.email) $('l-email').value = S.profile.email;
+}
+function bootWait(msg, retry) {                       // 開啟中／讀取失敗：網路不好時不要把人登出，給他重試
+  const b = $('boot'); b.hidden = false; b.innerHTML = ''; const c = el('div', 'card stack'); b.appendChild(c);
+  if (!retry) { const t = el('b'); t.innerHTML = '<span class="spin"></span>'; t.append(msg); c.appendChild(t); return; }
+  const go = el('button', 'btn block', '再試一次'), out = el('button', 'btn ghost block', '用別的帳號登入');
+  go.onclick = () => guard(go, retry); out.onclick = async () => { await logout(); showLogin(); };
+  c.append(el('b', null, msg), go, out);
+}
+
 async function enter(user) {
-  S.user = user;
+  S.user = user; $('login').hidden = true; bootWait('讀取資料中…');
   try { await loadMaster(); }
-  catch (e) { console.error(e); showLogin('讀取資料失敗：' + errMsg(e)); await sb.auth.signOut(); return; }
+  catch (e) { console.error(e); if (/JWT/i.test(e.message || '')) { await logout(); showLogin('登入已過期，請重新登入。'); return; } bootWait('讀取資料失敗：' + errMsg(e), () => enter(user)); return; }
   S.profile = S.m.profiles.find(p => p.id === user.id);
   if (!S.profile || !S.profile.active) {
-    await sb.auth.signOut(); showLogin(S.profile && S.profile.pending ? '帳號申請已收到，還在等管理者開通。' : '這個帳號已停用或尚未啟用，請聯絡管理者。'); return;
+    await logout(); showLogin(S.profile && S.profile.pending ? '帳號申請已收到，還在等管理者開通。' : '這個帳號已停用或尚未啟用，請聯絡管理者。'); return;
   }
   S.sel = loadSel(); normalizeSel();
-  $('login').hidden = true; $('app').hidden = false;
+  $('boot').hidden = true; $('login').hidden = true; $('app').hidden = false;
   $('userbtn').textContent = S.profile.name || S.profile.email || '我';
   $('t-admin').hidden = !isAnySiteAdmin();
   { const w = isAnySiteAdmin() ? S.m.profiles.filter(p => p.pending && !p.active).length : 0; if (w) setTimeout(() => toast(`有 ${w} 個帳號申請等你開通（管理 → 帳號）`), 600); }
@@ -75,12 +106,48 @@ async function enter(user) {
   show(isVendor() ? 'report' : 'pick');   // 廠商一進來就看自己的缺失清單
 }
 
-(async function boot() {
+async function boot() {
+  bootWait('開啟中…');
   try {
-    const { data } = await sb.auth.getSession();
+    const { data, error } = await sb.auth.getSession();
+    if (error && isNetErr(error)) throw error;
     if (data && data.session) await enter(data.session.user); else showLogin();
-  } catch (e) { console.error(e); showLogin('無法連線：' + errMsg(e)); }
-})();
+  } catch (e) { console.error(e); bootWait('無法連線：' + errMsg(e), boot); }
+}
+sb.auth.onAuthStateChange((ev, session) => setTimeout(() => {      // 不能在這個回呼裡直接呼叫 supabase（會卡住），所以延後
+  if (ev === 'SIGNED_OUT' && S.user) needRelogin();
+}, 0));
+boot();
+
+// ---- 給照相 app 呼叫的接口（docs/放進照相app_整合說明.md）----
+window.QC = {
+  version: 1,
+  // 照片放進目前開著的缺失表單；可以給 File／Blob，或 data:image/jpeg;base64,... 字串
+  async addPhotos(list, kind = 'before') {
+    if (!canAddPhoto(kind)) { toast('請先打開一筆缺失再拍照'); return 0; }
+    const files = [].concat(list).map(x => {
+      if (typeof x !== 'string') return x;
+      const m = x.match(/^data:([^;,]+);base64,(.*)$/s); if (!m) return null;
+      const bin = atob(m[2]), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      return new Blob([u], { type: m[1] });
+    }).filter(Boolean);
+    return addPhotoFiles(files, kind);
+  },
+  // app 存檔結果：{ id, ok, error }
+  reply(r) { const f = r && appWait.get(r.id); if (f) f(r); },
+  // 手機返回鍵：有東西可以關就關掉並回傳 true；回傳 false＝app 自己處理（離開這個畫面）
+  back() {
+    const top = Layers[Layers.length - 1];
+    if (top) { top.onBack(); return true; }
+    return !!navBack();
+  },
+  // app 已經有同一個 Supabase 專案的登入時，直接帶進來，不用再登入一次
+  async setSession(t) {
+    const { data, error } = await sb.auth.setSession(t); if (error) return { ok: false, error: errMsg(error) };
+    if (S.user && S.user.id === data.user.id && !$('app').hidden) { $('login').hidden = true; $('login').classList.remove('again'); return { ok: true }; }
+    if (S.user) resetApp(); await enter(data.user); return { ok: true };
+  }
+};
 
 // 外觀：每台裝置各自記住
 const SKINS = [['pro', '專業藍', '#2f5b8f'], ['soft', '清爽圓角', '#3478d4'], ['m3', 'Material', '#0f7c99'], ['tech', '科技感（深色）', '#22d3ee'], ['xmas', '聖誕節 🎄', '#d7263d']];

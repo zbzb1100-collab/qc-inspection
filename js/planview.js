@@ -98,11 +98,9 @@ function openPlanView(o) {
   zout.onclick = () => zoomAt(s / 1.6, vp.clientWidth / 2, vp.clientHeight / 2);
   // 手機的「返回」也能關掉放大畫面（不會整個離開網站）
   let closed = false;
-  try { history.pushState({ pv: 1 }, ''); } catch (e) {}
-  const onPop = () => { if (!closed) { closed = true; finish(); } };
-  window.addEventListener('popstate', onPop);
-  const done = () => { if (closed) return; closed = true; finish(); try { if (history.state && history.state.pv) history.back(); } catch (e) {} };
-  const finish = () => { window.removeEventListener('popstate', onPop); window.removeEventListener('resize', onResize); cancelAnimationFrame(raf); ov.remove(); };
+  const off = openLayer(() => done());
+  const done = () => { if (closed) return; closed = true; off(); finish(); };
+  const finish = () => { window.removeEventListener('resize', onResize); cancelAnimationFrame(raf); ov.remove(); };
   close.onclick = done;
   return done;
 }

@@ -35,7 +35,25 @@ document.addEventListener('click', e => { if (!e.target.closest('.ms')) document
 
 const idOpts = rows => rows.map(r => ({ v: r.id, t: r.name }));
 let closedFloors = [];
+// 報表一次看一個案場（篩選清單、工項都是各案場一份）；多案場的人在最上面切換
+function drawReportSite() {
+  const sites = M.list('sites'), sel = $('f-site'); $('f-site-wrap').hidden = sites.length <= 1;
+  fillSelect(sel, sites, S.sel.siteId, null);
+  sel.onchange = () => { setSite(Number(sel.value)); clearReport(); show('report'); };
+  const box = $('f-other'); box.innerHTML = ''; if (!isVendor() || sites.length <= 1) return;
+  const here = S.sel.siteId;                          // 廠商：提醒其他案場還有多少筆待修，才不會漏掉
+  fetchById(() => sb.from('defects').select('id,site_id').eq('status', 'todo').neq('site_id', here)).then(rows => {
+    if (here !== S.sel.siteId) return; box.innerHTML = '';
+    sites.filter(x => x.id !== here).forEach(x => {
+      const n = rows.filter(r => r.site_id === x.id).length; if (!n) return;
+      const b = el('button', 'btn ghost block', `「${x.name}」還有 ${n} 筆待修，點此切換`); b.type = 'button';
+      b.onclick = () => { setSite(x.id); clearReport(); show('report'); }; box.appendChild(b);
+    });
+  }).catch(e => console.warn(e));
+}
+function clearReport() { viewSt = null; reportRows = []; closedFloors = []; Object.keys(RF).forEach(k => { RF[k] = []; }); }
 function initReportFilters() {
+  drawReportSite(); const siteId = S.sel.siteId;
   const zones = M.list('zones');
   $('f-zone').hidden = zones.length <= 1;
   multiSel('zone', idOpts(zones), drawZoneFilters);
@@ -44,7 +62,10 @@ function initReportFilters() {
   multiSel('fixv', idOpts(M.list('vendors')));
   multiSel('respv', idOpts(M.list('vendors')));
   // 已從樓層清單拿掉、但還有缺失紀錄的樓層，也要能篩選
-  sb.from('defects').select('building_id,floor').limit(5000).then(({ data }) => { if (!data) return; closedFloors = data; drawPlaceFilters(); });
+  fetchById(() => sb.from('defects').select('id,building_id,floor').eq('site_id', siteId)).then(data => {
+    if (siteId !== S.sel.siteId) return;
+    const n = extraFloors().length; closedFloors = data; if (extraFloors().length !== n) drawPlaceFilters();
+  }).catch(e => console.warn(e));
 }
 const zoneBlds = () => M.buildingsOf(S.sel.siteId).filter(b => !RF.zone.length || RF.zone.includes(M.bldZone(b)));
 const inZoneF = u => !RF.zone.length || RF.zone.includes(M.unitZone(u));
@@ -57,26 +78,35 @@ function drawZoneFilters() {    // 檢查類型、棟別、工項跟著選的專
   drawPlaceFilters();
   multiSel('cat', idOpts(M.list('categories').filter(inZ)));
 }
+const reportBlds = () => RF.bld.length ? RF.bld.map(id => M.get('buildings', id)).filter(Boolean) : zoneBlds();
+function extraFloors() {
+  const blds = reportBlds(), ids = blds.map(b => b.id), floors = blds.flatMap(b => b.floors);
+  return [...new Set(closedFloors.filter(d => ids.includes(d.building_id)).map(d => d.floor))].filter(f => !floors.includes(f));
+}
 function drawPlaceFilters() {   // 樓層、戶別跟著選的棟別走
-  const blds = RF.bld.length ? RF.bld.map(id => M.get('buildings', id)).filter(Boolean) : zoneBlds();
+  const blds = reportBlds();
   const floors = [...new Set(blds.flatMap(b => b.floors))];
-  const ids = blds.map(b => b.id), extra = [...new Set(closedFloors.filter(d => ids.includes(d.building_id)).map(d => d.floor))].filter(f => !floors.includes(f));
+  const extra = extraFloors();
   multiSel('floor', floors.map(f => ({ v: f, t: f })).concat(extra.map(f => ({ v: f, t: f + '（已關閉）' }))));
   multiSel('unit', blds.flatMap(b => M.unitsOf(b.id).filter(inZoneF).map(u => ({ v: u.id, t: u.code }))));
 }
 $('f-clear').onclick = () => { viewSt = null; Object.keys(RF).forEach(k => { RF[k] = []; }); initReportFilters(); runReport(); };
 $('f-go').onclick = e => guard(e.currentTarget, runReport);
 
+let reportToken = 0, reportSite = null;
 async function runReport() {
+  const tok = ++reportToken, siteId = S.sel.siteId;
+  if (reportSite !== siteId) { reportSite = siteId; reportRows = []; drawReport(); }      // 換案場：先清掉上一個案場的
   const col = { itype: 'inspect_type_id', bld: 'building_id', floor: 'floor', unit: 'unit_id', cat: 'category_id', status: 'status', fixv: 'fix_vendor_id', respv: 'resp_vendor_id' };
   const mk = () => {
-    let q = sb.from('defects').select('*').order('id', { ascending: false });
+    let q = sb.from('defects').select('*').eq('site_id', siteId);
     Object.keys(col).forEach(k => { if (RF[k].length) q = q.in(col[k], RF[k]); });
     if (RF.zone.length && !RF.unit.length) q = q.in('unit_id', S.m.units.filter(inZoneF).map(u => u.id).concat(-1));   // 同一棟可能兩區都有，用戶別分
     return q;
   };
-  reportRows = await fetchAll(mk);
-  drawReport();
+  const rows = await fetchById(mk, false);
+  if (tok !== reportToken) return;                    // 又按了一次查詢、或換了案場：只留最後一次的結果
+  reportRows = rows; drawReport();
 }
 const SHOW_MAX = 300;
 function drawReport() {
@@ -108,8 +138,7 @@ document.querySelectorAll('.stat > div').forEach(d => {
 async function photoCounts(ids) {
   const cnt = {};
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await sb.from('defect_photos').select('*').in('defect_id', ids.slice(i, i + 200)).limit(5000);
-    if (error) throw error;
+    const data = await fetchById(() => sb.from('defect_photos').select('*').in('defect_id', ids.slice(i, i + 200)));
     data.filter(p => !p.deleted_at).forEach(p => { const c = cnt[p.defect_id] || (cnt[p.defect_id] = { before: 0, after: 0, sign: 0 }); c[p.kind]++; });
   }
   return cnt;
@@ -120,10 +149,7 @@ let pinNos = new Map();
 async function loadPinNos(rows) {
   pinNos = new Map(); const units = [...new Set(rows.map(r => r.unit_id).filter(Boolean))], all = [];
   for (let i = 0; i < units.length; i += 100) {
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await sb.from('defects').select('id,unit_id,floor,inspect_type_id').in('unit_id', units.slice(i, i + 100)).order('id').range(from, from + 999);
-      if (error) throw error; all.push(...data); if (data.length < 1000) break;
-    }
+    all.push(...await fetchById(() => sb.from('defects').select('id,unit_id,floor,inspect_type_id').in('unit_id', units.slice(i, i + 100))));
   }
   const seen = {}; all.sort((a, b) => a.id - b.id).forEach(d => { const k = `${d.unit_id}|${d.floor}|${d.inspect_type_id}`; seen[k] = (seen[k] || 0) + 1; pinNos.set(d.id, seen[k]); });
 }
@@ -244,17 +270,13 @@ function sheetPrintSetup(ws) {
   ws.headerFooter = { oddFooter: '第 &P 頁，共 &N 頁' };
   ws.views = [{ state: 'frozen', ySplit: 1 }];
 }
-function downloadXlsx(buf, name) {
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-  const d0 = new Date(); a.download = `${name}_${d0.getFullYear()}${pad(d0.getMonth() + 1)}${pad(d0.getDate())}.xlsx`; document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-}
+const today8 = () => today().replace(/-/g, '');
 $('f-export').onclick = e => guard(e.currentTarget, async () => {
   if (!shownRows().length) { toast('目前沒有資料可匯出'); return; }
   const fields = needFields();
   const cnt = fields.some(f => f[0] === 'nb' || f[0] === 'na') ? await photoCounts(shownRows().map(r => r.id)) : {};
   if (needPin(fields)) await loadPinNos(shownRows());
-  if (!window.ExcelJS) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+  await needLib('ExcelJS');
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('缺失清單');
   const rows = sortedRows(), data = rows.map(d => fields.map(f => f[3](d, cnt)));
   ws.columns = colWidths(fields, data).map(width => ({ width }));
@@ -262,26 +284,19 @@ $('f-export').onclick = e => guard(e.currentTarget, async () => {
   data.forEach(v => ws.addRow(v));
   sheetStyle(ws, fields.length);
   sheetPrintSetup(ws);
-  downloadXlsx(await wb.xlsx.writeBuffer(), '品質查驗報表');
+  await saveFile(new Blob([await wb.xlsx.writeBuffer()], { type: XLSX_MIME }), `品質查驗報表_${today8()}.xlsx`);
   toast(`已匯出 ${rows.length} 筆`);
 });
 
 
 // ---------- 匯出 Excel（含照片）----------
-function loadScriptOnce(src) {
-  return new Promise((res, rej) => {
-    if (document.querySelector(`script[data-src="${src}"]`)) { res(); return; }
-    const t = document.createElement('script'); t.src = src; t.dataset.src = src; t.onload = res;
-    t.onerror = () => rej(new Error('匯出元件載入失敗，請確認網路後再試')); document.head.appendChild(t);
-  });
-}
 // 含照片的匯出不限筆數：系統自己切成幾個檔（每檔 CHUNK.xl／CHUNK.pdf 筆缺失），一檔做完、下載、放掉記憶體再做下一檔
 const CHUNK = { xl: 150, pdf: 100, xlPhotos: 600, pdfPhotos: 500 };   // 每檔最多幾筆缺失、幾張照片（照片多就提早換下一檔，記憶體才夠）
+if (inApp()) Object.assign(CHUNK, { xl: 50, pdf: 40, xlPhotos: 200, pdfPhotos: 200 });          // app 內嵌網頁的記憶體較小
 async function photosOf(ids, kinds, perKind = Infinity) {   // 每筆缺失、每種照片（不限張數）
   let photos = [];
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await sb.from('defect_photos').select('*').in('defect_id', ids.slice(i, i + 200)).in('kind', kinds).order('id').limit(5000);
-    if (error) throw error; photos = photos.concat(data.filter(p => !p.deleted_at));
+    photos = photos.concat((await fetchById(() => sb.from('defect_photos').select('*').in('defect_id', ids.slice(i, i + 200)).in('kind', kinds))).filter(p => !p.deleted_at));
   }
   const by = {}; photos.forEach(p => { const k = p.defect_id + p.kind; const a = (by[k] = by[k] || []); if (a.length < perKind) a.push(p); });
   return by;
@@ -292,14 +307,20 @@ async function loadPhotoBlobs(list, maxSide, quality, label) {   // 下載並縮
   const worker = async () => {
     while (next < list.length) {
       const i = next++, p = list[i];
-      try { out.set(p.id, await compressImage(await (await fetch(urls[i])).blob(), maxSide, quality)); }
-      catch (err) { console.warn('照片載入失敗', p.path, err); }
+      for (let t = 0; t < 3 && !out.has(p.id); t++) {     // 失敗再試兩次；真的抓不到就記下來，最後告訴使用者少了幾張
+        try {
+          const r = await timedFetch(urls[i]); if (!r.ok) throw new Error('HTTP ' + r.status);
+          out.set(p.id, await compressImage(await r.blob(), maxSide, quality));
+        } catch (err) { if (t === 2) console.warn('照片載入失敗', p.path, err); else await pause(500 * (t + 1)); }
+      }
       done++; if (done % 10 === 0 || done === list.length) toast(`${label}整理照片 ${done} / ${list.length}…`);
     }
   };
   await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+  out.lost = list.length - out.size;
   return out;
 }
+const lostText = n => n ? `。注意：有 ${n} 張照片讀不到，檔案裡會少這幾張，請稍後再匯出一次` : '';
 const chunksOf = (a, n) => { const r = []; for (let i = 0; i < a.length; i += n) r.push(a.slice(i, i + n)); return r; };
 // 依筆數和照片數分檔：任一個到上限就換下一檔（一筆缺失照片再多也不拆開）
 function splitParts(rows, by, kinds, maxRows, maxPhotos) {
@@ -331,24 +352,20 @@ async function photoMosaic(blobList, W, start = 0, showNo = true) {
   return { buf: await blob.arrayBuffer(), w: Math.round(c * tw + (c - 1) * G), h: Math.round(h) };
 }
 const pause = ms => new Promise(r => setTimeout(r, ms));
-function downloadBlob(blob, name) {
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-}
-const today8 = () => { const d0 = new Date(); return `${d0.getFullYear()}${pad(d0.getMonth() + 1)}${pad(d0.getDate())}`; };
 $('f-export-photo').onclick = e => guard(e.currentTarget, async () => {
   if (!shownRows().length) { toast('目前沒有資料可匯出'); return; }
   const kinds = ['before', 'after'].filter(k => $(k === 'before' ? 'f-ph-before' : 'f-ph-after').checked);
   if (!kinds.length) throw new Error('請至少勾選一種照片（修繕前或修繕後）');
   const fields = needFields(), all = sortedRows();
-  if (!window.ExcelJS) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+  await needLib('ExcelJS');
   const cnt = fields.some(f => f[0] === 'nb' || f[0] === 'na') ? await photoCounts(all.map(r => r.id)) : {};
   if (needPin(fields)) await loadPinNos(all);
   const byAll = await photosOf(all.map(r => r.id), kinds), parts = splitParts(all, byAll, kinds, CHUNK.xl, CHUNK.xlPhotos);
-  let nImg = 0;
+  let nImg = 0, lost = 0;
   for (let k = 0; k < parts.length; k++) {
     const rows = parts[k], label = parts.length > 1 ? `第 ${k + 1}／${parts.length} 檔：` : '';
     const blobs = await loadPhotoBlobs(rows.flatMap(d => kinds.flatMap(kd => byAll[d.id + kd] || [])), 480, 0.75, label);   // Excel 內縮小，檔案才不會太大
+    lost += blobs.lost;
     const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('缺失清單（含照片）');
     const textHead = fields.map(f => f[1]);
     const kindName = { before: '修繕前', after: '修繕後' };
@@ -385,11 +402,11 @@ $('f-export-photo').onclick = e => guard(e.currentTarget, async () => {
     }
     sheetPrintSetup(ws);
     toast(`${label}產生 Excel…`);
-    downloadBlob(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    await saveFile(new Blob([await wb.xlsx.writeBuffer()], { type: XLSX_MIME }),
       `品質查驗報表_含照片_${today8()}${partName(k + 1, parts.length)}.xlsx`);
     if (k < parts.length - 1) await pause(1200);          // 連續下載中間停一下，瀏覽器才不會擋
   }
-  toast(parts.length > 1 ? `已匯出 ${all.length} 筆、${nImg} 張照片，分成 ${parts.length} 個檔` : `已匯出 ${all.length} 筆、${nImg} 張照片`);
+  toast((parts.length > 1 ? `已匯出 ${all.length} 筆、${nImg} 張照片，分成 ${parts.length} 個檔` : `已匯出 ${all.length} 筆、${nImg} 張照片`) + lostText(lost));
 });
 
 // ---------- 匯出 PDF（用瀏覽器列印，目的地選「另存為 PDF」）----------
@@ -407,6 +424,7 @@ function filterSummary() {
   add('修繕廠商', nm('fixv', v => M.name('vendors', v)));
   add('責任廠商', nm('respv', v => M.name('vendors', v)));
   if (viewSt) add('只看', viewSt === 'fixed' ? '待複驗' : STATUS[viewSt]);
+  if (M.list('sites').length > 1) parts.unshift('案場：' + M.name('sites', S.sel.siteId));
   return parts.length ? parts.join('　') : '全部資料';
 }
 function printNow(landscape) {
@@ -424,9 +442,10 @@ function printHead(root, title, n) {
 $('f-pdf').onclick = e => guard(e.currentTarget, async () => {
   if (!shownRows().length) { toast('目前沒有資料可匯出'); return; }
   const root = $('print-root'); const rows = sortedRows();
-  printHead(root, '品質查驗報表', rows.length);
   const fields = needFields(), cnt = fields.some(f => f[0] === 'nb' || f[0] === 'na') ? await photoCounts(rows.map(r => r.id)) : {};
   if (needPin(fields)) await loadPinNos(rows);
+  if (inApp()) { await pdfTable(fields, rows, cnt); return; }        // app 內嵌網頁沒有列印功能，直接畫成 PDF 檔
+  printHead(root, '品質查驗報表', rows.length);
   const t = el('table'); const th = el('thead'); const hr = el('tr');
   fields.forEach(f => hr.appendChild(el('th', null, f[1])));
   th.appendChild(hr); t.appendChild(th); const tb = el('tbody');
@@ -449,6 +468,35 @@ function wrapText(g, text, maxW) {                         // 中文逐字換行
     out.push(line);
   });
   return out;
+}
+// 文字版 PDF 表格（A4 橫式）：欄寬照內容比例分，每頁重複標題列
+async function pdfTable(fields, rows, cnt) {
+  await needLib('jspdf');
+  const W = PG.H, H = PG.W, MX = 50, fs = fields.length > 14 ? 15 : 18, lh = Math.round(fs * 1.4), PADC = 5;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const data = rows.map(d => fields.map(f => String(f[3](d, cnt) ?? ''))), cw0 = colWidths(fields, data), sum = cw0.reduce((a, b) => a + b, 0), cw = cw0.map(w => w * (W - 2 * MX) / sum);
+  const doc = new jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape', compress: true }); let page = 0, y = 0;
+  const row = (vals, head) => {
+    g.font = `${head ? 700 : 400} ${fs}px ${PFONT}`;
+    const maxL = Math.floor((H - 2 * MX - 3 * lh) / lh), cells = vals.map((v, i) => { const l = wrapText(g, v, cw[i] - 2 * PADC); return l.length > maxL ? l.slice(0, maxL - 1).concat('…') : l; });
+    const h = Math.max(...cells.map(c => c.length)) * lh + 2 * PADC;
+    if (!head && y + h > H - MX) newPage();
+    g.font = `${head ? 700 : 400} ${fs}px ${PFONT}`; let x = MX;
+    cells.forEach((c, i) => { if (head) { g.fillStyle = '#ddebf7'; g.fillRect(x, y, cw[i], h); } g.strokeStyle = '#999'; g.lineWidth = 1; g.strokeRect(x, y, cw[i], h); g.fillStyle = '#000'; c.forEach((t, k) => g.fillText(t, x + PADC, y + PADC + (k + 0.8) * lh)); x += cw[i]; });
+    y += h;
+  };
+  const flush = () => { g.font = FONT.cap; g.fillStyle = '#666'; g.fillText(`第 ${page} 頁`, W / 2 - 30, H - 18); if (page > 1) doc.addPage(); doc.addImage(cv.toDataURL('image/jpeg', 0.85), 'JPEG', 0, 0, 297, 210, undefined, 'FAST'); };
+  const newPage = () => {
+    if (page) flush(); page++; g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); y = MX;
+    if (page === 1) {
+      g.font = `700 32px ${PFONT}`; g.fillStyle = '#000'; g.fillText('品質查驗報表', MX, y + 28); y += 44; g.font = `400 ${fs}px ${PFONT}`;
+      wrapText(g, `${fmtTime(new Date().toISOString())}　共 ${rows.length} 筆　篩選：${filterSummary()}`, W - 2 * MX).forEach(l => { g.fillText(l, MX, y + lh * 0.8); y += lh; }); y += 8;
+    }
+    row(fields.map(f => f[1]), true);
+  };
+  newPage();
+  for (let i = 0; i < data.length; i++) { row(data[i]); if (i % 50 === 49) { toast(`排版 ${i + 1} / ${rows.length} 筆…`); await pause(0); } }
+  flush(); await saveFile(doc.output('blob'), `品質查驗報表_${today8()}.pdf`); toast(`已匯出 ${rows.length} 筆`);
 }
 function cardLines(d) {
   return [
@@ -509,14 +557,14 @@ $('f-pdf-photo').onclick = e => guard(e.currentTarget, async () => {
   if (!shownRows().length) { toast('目前沒有資料可匯出'); return; }
   const kinds = ['before', 'after'].filter(k => $(k === 'before' ? 'f-ph-before' : 'f-ph-after').checked);
   if (!kinds.length) throw new Error('請至少勾選一種照片（修繕前或修繕後）');
-  if (!window.jspdf) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+  await needLib('jspdf');
   await loadPinNos(shownRows());
   const all = sortedRows(), byAll = await photosOf(all.map(r => r.id), kinds), parts = splitParts(all, byAll, kinds, CHUNK.pdf, CHUNK.pdfPhotos);
-  const made = fmtTime(new Date().toISOString()), filt = filterSummary(); let first = 0;
+  const made = fmtTime(new Date().toISOString()), filt = filterSummary(); let first = 0, lost = 0;
   const cv = document.createElement('canvas'); cv.width = PG.W; cv.height = PG.H; const g = cv.getContext('2d'); g.textBaseline = 'alphabetic';
   for (let k = 0; k < parts.length; k++) {
     const rows = parts[k], label = parts.length > 1 ? `第 ${k + 1}／${parts.length} 檔：` : '';
-    const by = byAll, blobs = await loadPhotoBlobs(rows.flatMap(d => kinds.flatMap(kd => by[d.id + kd] || [])), 900, 0.8, label);
+    const by = byAll, blobs = await loadPhotoBlobs(rows.flatMap(d => kinds.flatMap(kd => by[d.id + kd] || [])), 900, 0.8, label); lost += blobs.lost;
     const doc = new jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     let page = 0, y = 0;
     const flush = () => {
@@ -537,9 +585,9 @@ $('f-pdf-photo').onclick = e => guard(e.currentTarget, async () => {
     }
     flush();
     toast(`${label}產生 PDF…`);
-    downloadBlob(doc.output('blob'), `品質查驗報表_含照片_${today8()}${partName(k + 1, parts.length)}.pdf`);
+    await saveFile(doc.output('blob'), `品質查驗報表_含照片_${today8()}${partName(k + 1, parts.length)}.pdf`);
     first += rows.length;
     if (k < parts.length - 1) await pause(1200);
   }
-  toast(parts.length > 1 ? `已匯出 ${all.length} 筆，分成 ${parts.length} 個 PDF` : `已匯出 ${all.length} 筆`);
+  toast((parts.length > 1 ? `已匯出 ${all.length} 筆，分成 ${parts.length} 個 PDF` : `已匯出 ${all.length} 筆`) + lostText(lost));
 });

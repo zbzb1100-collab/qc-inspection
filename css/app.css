@@ -16,7 +16,7 @@ html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.45;display:flex;flex-direction:column}
 *{box-sizing:border-box}
 button{font:inherit;color:inherit}
-.topbar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--surface);border-bottom:1px solid var(--line);padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;align-items:center;gap:10px;min-height:52px}
+.topbar{position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--line);padding-block:calc(10px + env(safe-area-inset-top,0px)) 10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;align-items:center;gap:10px;min-height:calc(52px + env(safe-area-inset-top,0px))}
 .topbar h1{font-size:16px;font-weight:700;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar .crumb{font-size:13px;color:var(--muted);font-weight:500}
 .iconbtn{background:none;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}
@@ -77,7 +77,7 @@ textarea{min-height:64px;resize:vertical}
 .tabs button.on{color:var(--accent);font-weight:700}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px}
 .kv dt{color:var(--muted)}.kv dd{margin:0}
-.toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:999px;font-size:13px;z-index:30;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:999px;font-size:13px;z-index:90;width:max-content;max-width:min(92vw,560px);text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
 .banner{background:color-mix(in srgb,var(--accent) 10%,transparent);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:var(--r);padding:10px 12px;font-size:13px}
 .filters{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -529,3 +529,18 @@ table.lt{border-collapse:separate;border-spacing:0;width:100%;font-size:16px}
 .xmas-snow i{position:absolute;top:-12px;color:#fff;opacity:.8;font-style:normal;animation:xmas-fall linear infinite;will-change:transform}
 @keyframes xmas-fall{to{transform:translate3d(var(--dx,20px),105vh,0) rotate(200deg)}}
 @media (prefers-reduced-motion:reduce){.xmas-snow{display:none}:root[data-skin="xmas"] .topbar::after{animation:none}}
+
+/* 開啟中、登入過期（蓋在表單上面）、處理中遮罩、草稿提示 */
+.boot{position:fixed;inset:0;z-index:70;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px}
+.boot[hidden]{display:none}
+.boot .card{width:100%;max-width:360px}
+.login{padding-top:env(safe-area-inset-top,0px)}
+.login.again{position:fixed;inset:0;z-index:70;overflow-y:auto}
+.login[hidden]{display:none}
+.overlay.busyov{z-index:80}
+.busyov .card{text-align:center;min-width:240px}
+#draftbar{margin-bottom:12px}
+#draftbar[hidden]{display:none}
+.draftrow{display:flex;flex-direction:column;gap:8px}
+.panel.locked{opacity:.75;pointer-events:none}
+.ph.wait img{outline:2px dashed var(--accent);outline-offset:-2px}

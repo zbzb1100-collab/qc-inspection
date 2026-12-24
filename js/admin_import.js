@@ -6,7 +6,7 @@ const IM_NEED = ['棟別', '樓層', '戶別', '檢查類型', '空間', '工項
 // 有分專有戶／公設時，最前面多一欄「區分」：棟別、檢查類型、空間、工項跟著區分；樓層、戶別跟著「區分＋棟別」；缺失內容跟著「區分＋工項」（兩區可以有同名的棟和缺失內容）
 const IM_WIDTH = { 區分: 9, 棟別: 8, 樓層: 8, 戶別: 8, 檢查類型: 14, 空間: 10, 工項: 13, 缺失內容: 30, 修繕方式: 12, 修繕廠商: 20, 責任廠商: 20, 缺失說明: 40, 照片: 22, 報告編號: 12, 對應備註: 30 };
 async function imTemplate() {
-  if (!window.ExcelJS) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+  await needLib('ExcelJS');
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('缺失匯入', { views: [{ state: 'frozen', ySplit: 1 }] });
   const help = wb.addWorksheet('說明');
@@ -80,7 +80,7 @@ const imFind = (rows, v, f = r => r.name) => { const k = imKey(v); return k ? ro
 async function imReadFile(f) {
   const photos = new Map(); let buf;
   if (/\.zip$/i.test(f.name)) {
-    if (!window.JSZip) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    await needLib('JSZip');
     const zip = await JSZip.loadAsync(await f.arrayBuffer());
     const files = Object.values(zip.files).filter(z => !z.dir && !/(^|\/)(__MACOSX|\.)/.test(z.name));
     const xl = files.find(z => /\.xlsx?$/i.test(z.name));
@@ -88,6 +88,7 @@ async function imReadFile(f) {
     buf = await xl.async('arraybuffer');
     for (const z of files) if (/\.(jpe?g|png|webp)$/i.test(z.name)) photos.set(imKey(z.name.split('/').pop()), z);
   } else buf = await f.arrayBuffer();
+  await needLib('XLSX');
   const wb = XLSX.read(buf, { type: 'array' });
   const ws = wb.Sheets['缺失匯入'] || wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false }).map(r => {
@@ -135,6 +136,7 @@ const imReady = o => !o.bad.length && o.building_id && o.floor && o.unit_id && o
 
 // 預覽表：對不到的欄位給下拉補選，確認後逐筆寫入（Excel 匯入、報告轉檔共用）
 function imMountPreview(out, list, onDone, opts = {}) {
+  const siteId = S.sel.siteId;                        // 預覽時的案場；匯入途中換了案場也只寫進這個
 
   function cellSel(o, field, rows, label) {
     const s = el('select'); s.style.minWidth = '8em';
@@ -162,7 +164,7 @@ function imMountPreview(out, list, onDone, opts = {}) {
     out.innerHTML = '';
     if (!list.length) return;
     const ok = list.filter(o => o.on && imReady(o)).length, todo = list.filter(o => o.on && !imReady(o)).length;
-    out.appendChild(el('p', 'hint', `共 ${list.length} 列：可匯入 ${ok}　待補選 ${todo}　略過 ${list.filter(o => !o.on).length}` + (list.some(o => o.on && o.flag) ? `　有疑問 ${list.filter(o => o.on && o.flag).length}（藍底，已先選好，可直接下拉改）` : '')));
+    out.appendChild(el('p', 'hint', `共 ${list.length} 列：可匯入 ${ok}　待補選 ${todo}　略過 ${list.filter(o => !o.on && !o.done).length}${list.some(o => o.done) ? `　已匯入 ${list.filter(o => o.done).length}` : ''}` + (list.some(o => o.on && o.flag) ? `　有疑問 ${list.filter(o => o.on && o.flag).length}（藍底，已先選好，可直接下拉改）` : '')));
     const wrap = el('div', 'tablewrap'); const tb = el('table');
     const hr = el('tr'); ['匯入', '戶', '空間', '工項', '缺失內容', '說明／照片'].forEach(h => hr.appendChild(el('th', null, h)));
     const th = el('thead'); th.appendChild(hr); tb.appendChild(th);
@@ -172,7 +174,7 @@ function imMountPreview(out, list, onDone, opts = {}) {
       if (o.on && !imReady(o)) tr.style.background = 'color-mix(in srgb, var(--fixed) 14%, transparent)';
       else if (o.on && o.flag) tr.style.background = 'color-mix(in srgb, var(--accent) 8%, transparent)';
       if (!o.on) tr.style.opacity = '.5';
-      const c0 = el('td'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = o.on; cb.disabled = !!o.bad.length;
+      const c0 = el('td'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = o.on; cb.disabled = !!o.bad.length || !!o.done;
       cb.onchange = () => { o.on = cb.checked; paint(); }; c0.appendChild(cb); tr.appendChild(c0);
       const r = o.src;
       const cu = el('td');
@@ -192,37 +194,46 @@ function imMountPreview(out, list, onDone, opts = {}) {
     const go = el('button', 'btn block', `確認匯入 ${ok} 筆`); go.id = 'im-go'; go.disabled = !ok || !!todo;
     if (todo) out.appendChild(el('p', 'hint', '還有黃色列沒選好，選好或取消勾選後才能匯入。'));
     go.onclick = () => guard(go, async () => {
-      const rows = list.filter(o => o.on && imReady(o)); const log = el('p', 'hint'); out.appendChild(log); let n = 0, np = 0;
+      if (S.sel.siteId !== siteId) throw new Error('案場已經切換，請重新選檔預覽再匯入');
+      const rows = list.filter(o => o.on && imReady(o)), ov = busyOverlay(`匯入 ${rows.length} 筆缺失中…`), log = { set textContent(t) { ov.set(t); } }; let n = 0, np = 0;
+      const lost = [];                                 // 沒傳上去的照片：[{id, z, path}]
+      const putPhotos = async (id, zs) => {
+        for (const z of zs) { const path = newPhotoPath(id, 'before'); try { await uploadPhoto(id, 'before', await compressImage(await z.async('blob')), path); np++; } catch (e) { console.warn(e); lost.push({ id, z, path }); } }
+      };
+      try {
       const recOf = o => ({ inspect_type_id: o.inspect_type_id, building_id: o.building_id, floor: o.floor, unit_id: o.unit_id,
         space_id: o.space_id, category_id: o.category_id, item_id: o.item_id, repair_method_id: o.repair_method_id,
         fix_vendor_id: o.fix_vendor_id, resp_vendor_id: o.resp_vendor_id, description: o.description });
       // 轉檔結果：缺失一次全部寫入（失敗就一筆都不寫），再逐筆上傳照片
       const ids = opts.insertAll ? await opts.insertAll(rows.map(recOf)) : null;
       if (ids) {
-        let bad = 0;
+        rows.forEach(o => { o.on = false; o.done = true; });
         for (const [i, o] of rows.entries()) {
-          for (const z of o.photoFiles) {
-            try { await uploadPhoto(ids[i], 'before', await compressImage(await z.async('blob'))); np++; } catch (e) { bad++; console.warn(e); }
-          }
-          o.on = false; o.done = true; n++; log.textContent = `缺失 ${rows.length} 筆已寫入，上傳照片中… ${np} 張`;
+          await putPhotos(ids[i], o.photoFiles);
+          n++; log.textContent = `缺失 ${rows.length} 筆已寫入，上傳照片中… ${np} 張`;
         }
-        if (bad) toast(`有 ${bad} 張照片上傳失敗，缺失已建立，可到缺失表單補拍`);
       } else for (const o of rows) {
-        const rec = { site_id: S.sel.siteId, inspect_type_id: o.inspect_type_id, building_id: o.building_id, floor: o.floor, unit_id: o.unit_id,
+        const rec = { site_id: siteId, inspect_type_id: o.inspect_type_id, building_id: o.building_id, floor: o.floor, unit_id: o.unit_id,
           plan_id: null, x: null, y: null, space_id: o.space_id, category_id: o.category_id, item_id: o.item_id,
           repair_method_id: o.repair_method_id, fix_vendor_id: o.fix_vendor_id, resp_vendor_id: o.resp_vendor_id,
           description: o.description, status: 'todo', created_by: S.user.id };
-        const { data, error } = await sb.from('defects').insert(rec).select('id').single();
-        if (error) throw new Error(`第 ${list.indexOf(o) + 2} 列：` + errMsg(error) + `（前 ${n} 筆已匯入）`);
-        for (const z of o.photoFiles) {
-          const blob = await compressImage(await z.async('blob'));
-          await uploadPhoto(data.id, 'before', blob);
-          np++;
-        }
-        o.on = false; o.done = true; n++; log.textContent = `匯入中… ${n}／${rows.length} 筆，照片 ${np} 張`;
+        o.client_id = o.client_id || uuid();
+        const { row } = await insertDefect(rec, o.client_id).catch(e => { throw new Error(`第 ${list.indexOf(o) + 2} 列：` + errMsg(e) + `（前 ${n} 筆已匯入，再按一次會從這裡接著匯入）`); });
+        o.on = false; o.done = true; n++;             // 缺失建好就算這列完成，照片失敗另外補傳，再按一次才不會重複建
+        await putPhotos(row.id, o.photoFiles); log.textContent = `匯入中… ${n}／${rows.length} 筆，照片 ${np} 張`;
       }
+      } catch (e) { ov.close(); paint(); throw e; }
+      ov.close();
       toast(`完成：${n} 筆缺失、${np} 張照片`); list = []; out.innerHTML = '';
       out.appendChild(el('div', 'banner', `已匯入 ${n} 筆缺失、${np} 張照片。可到「報表」查看。`));
+      if (lost.length) {                               // 照片沒傳完：留在這裡可以補傳
+        const w = el('div', 'banner warn', `有 ${lost.length} 張照片沒傳上去（缺失已建立）。網路好的時候按下面補傳；離開這頁就只能到各筆缺失補。`), b = el('button', 'btn block', `補傳 ${lost.length} 張照片`);
+        b.onclick = () => guard(b, async () => {
+          for (const x of lost.slice()) { await uploadPhoto(x.id, 'before', await compressImage(await x.z.async('blob')), x.path, true); lost.splice(lost.indexOf(x), 1); }
+          w.remove(); b.remove(); toast('照片都補傳好了');
+        });
+        out.append(w, b); return;                      // 先不重畫清單，補傳按鈕才不會不見
+      }
       if (onDone) await onDone(n, np);
     });
     out.appendChild(go);
@@ -236,8 +247,7 @@ function renderImportAdmin(root) {
   const row = el('div', 'row');
   const tp = el('button', 'btn ghost', '下載匯入範本'); tp.onclick = () => guard(tp, async () => {
     const buf = await (await imTemplate()).xlsx.writeBuffer();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-    a.download = '缺失匯入範本.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    await saveFile(new Blob([buf], { type: XLSX_MIME }), '缺失匯入範本.xlsx');
   });
   row.append(tp); g.body.appendChild(row);
   g.body.appendChild(el('label', 'f', '選擇 Excel 或 zip'));

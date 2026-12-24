@@ -20,7 +20,7 @@ const xlBKey = (zn, n) => xlZoned() ? zn + ' ' + n : n;            // 棟別在�
 let xlSync = false;                 // 「完整同步」：Excel 沒列出的項目也處理
 let XL_USE = null;                  // 已被缺失紀錄用過的項目
 async function xlLoadUsage() {
-  const rows = await fetchAll(() => sb.from('defects').select('id,inspect_type_id,building_id,unit_id,space_id,category_id,item_id,repair_method_id,fix_vendor_id,resp_vendor_id').order('id'));
+  const rows = await fetchById(() => sb.from('defects').select('id,inspect_type_id,building_id,unit_id,space_id,category_id,item_id,repair_method_id,fix_vendor_id,resp_vendor_id').eq('site_id', S.sel.siteId));
   const u = { itype: new Set(), bld: new Set(), unit: new Set(), space: new Set(), cat: new Set(), item: new Set(), method: new Set(), vendor: new Set() };
   rows.forEach(d => {
     u.itype.add(d.inspect_type_id); u.bld.add(d.building_id); u.unit.add(d.unit_id); u.space.add(d.space_id); u.cat.add(d.category_id);
@@ -268,8 +268,13 @@ async function xlRemove(r) {
     } else throw error;
   }
 }
+// 存 Excel：瀏覽器下載；照相 app 裡交給 app 存，沒存成功會報錯（完整同步前的備份沒存好就不會往下做）
+async function xlSave(withData, name) {
+  await needLib('XLSX'); const wb = xlBuildBook(withData);
+  if (inApp()) await saveFile(new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: XLSX_MIME }), name); else XLSX.writeFile(wb, name);
+}
 async function xlApply(data, onStep) {
-  if (xlSync) { await xlLoadUsage(); XLSX.writeFile(xlBuildBook(true), `備份_匯入前_${today()}.xlsx`); }
+  if (xlSync) { await xlLoadUsage(); await xlSave(true, `備份_匯入前_${today()}.xlsx`); }
   for (const st of XL_ORDER) {
     await loadMaster();
     const r = xlCompute(st, data, { bld: new Set(), itype: new Set(), cat: new Set(), vendor: new Set() });
@@ -337,8 +342,8 @@ function renderExcelAdmin(root) {
   const g = group('excel', 'Excel 批次設定', '匯出／填寫／匯入，新案場快速建立'); root.appendChild(g.d);
   g.body.appendChild(el('div', 'banner', '新案場：下載「空白範本」填好再匯入，就把棟別、戶別、空間、工項、缺失內容、廠商一次建好。已有資料：先「匯出目前設定」，在 Excel 改完再匯入。預設只新增與修改；勾選「完整同步」才會處理 Excel 裡刪掉的項目。上面逐項修改的功能都還在。'));
   const row = el('div', 'row');
-  const ex = el('button', 'btn ghost', '匯出目前設定'); ex.onclick = () => { XLSX.writeFile(xlBuildBook(true), `設定_${today()}.xlsx`); };
-  const tp = el('button', 'btn ghost', '下載空白範本'); tp.onclick = () => { XLSX.writeFile(xlBuildBook(false), '設定範本.xlsx'); };
+  const ex = el('button', 'btn ghost', '匯出目前設定'); ex.onclick = () => guard(ex, () => xlSave(true, `設定_${today()}.xlsx`));
+  const tp = el('button', 'btn ghost', '下載空白範本'); tp.onclick = () => guard(tp, () => xlSave(false, '設定範本.xlsx'));
   row.append(ex, tp); g.body.appendChild(row);
   g.body.appendChild(el('label', 'f', '選擇填好的 Excel 檔來匯入'));
   const fi = el('input'); fi.type = 'file'; fi.accept = '.xlsx,.xls'; fi.id = 'xl-file'; g.body.appendChild(fi);
@@ -347,7 +352,7 @@ function renderExcelAdmin(root) {
   g.body.appendChild(sl);
   const out = el('div', 'stack'); out.id = 'xl-out'; g.body.appendChild(out);
   const hist = el('div'); g.body.appendChild(hist); if (isSiteAdmin()) xlShowLogs(hist);
-  let data = null;
+  let data = null; const siteId = S.sel.siteId;       // 這個畫面是替哪個案場匯入
 
   async function showPreview() {
     out.innerHTML = ''; if (!data) return;
@@ -375,10 +380,13 @@ function renderExcelAdmin(root) {
       const go = el('button', 'btn block' + (nRm ? ' danger' : ''), nRm ? '確認同步（含刪除／停用）' : '確認匯入'); go.id = 'xl-go';
       go.onclick = () => guard(go, async () => {
         const log = el('div', 'sublist'); out.appendChild(log); let n = 0; const fname = fi.files[0] ? fi.files[0].name : '';
-        await xlApply(data, (r, ph) => {
+        if (S.sel.siteId !== siteId) throw new Error('案場已經切換，請重新選檔預覽再匯入');
+        const ov = busyOverlay(`匯入「${M.name('sites', siteId)}」的設定中…`);      // 匯入期間不能換案場、不能點別的
+        try { await xlApply(data, (r, ph) => {
+          ov.set(r.label);
           if (ph === 'done' && (r.inserts.length || r.updates.length)) { n += r.inserts.length + r.updates.length; log.appendChild(el('div', 'hint', `✓ ${r.label}：新增 ${r.inserts.length}、修改 ${r.updates.length}`)); }
           if (ph === 'removed') { n += r.removes.length; log.appendChild(el('div', 'hint', `✓ ${r.label}：刪除 ${r.deleted}、停用 ${r.deactivated}`)); }
-        });
+        }); } finally { ov.close(); }
         await xlLogBatch(fname, plan);
         toast(`完成，共 ${n} 筆`); fi.value = ''; data = null; renderAdmin();
       });
@@ -389,7 +397,7 @@ function renderExcelAdmin(root) {
   fi.onchange = async () => {
     const f = fi.files[0]; if (!f) return; out.innerHTML = ''; data = null;
     try {
-      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      await needLib('XLSX'); const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
       const d = xlRead(wb);
       if (Object.values(d).every(x => x == null)) throw new Error('找不到任何設定工作表，請使用本系統匯出的檔案或空白範本。');
       const bad = [];

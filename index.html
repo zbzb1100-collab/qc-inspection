@@ -12,10 +12,13 @@ if(!on&&L.getItem('qc-xmas2026')==='1'){L.setItem('qc-xmas2026','done');if(k==='
 document.documentElement.dataset.skin=k}catch(e){document.documentElement.dataset.skin='pro'}
 </script>
 <title>品質查驗系統</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/app.css?v=202611131000">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;700&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="css/app.css?v=202612250200">
 </head>
 <body>
+
+<!-- 開啟中／讀取失敗 -->
+<div class="boot" id="boot"><b>開啟中…</b></div>
 
 <!-- 登入 -->
 <div class="login" id="login" hidden>
@@ -81,6 +84,7 @@ document.documentElement.dataset.skin=k}catch(e){document.documentElement.datase
   </header>
 
   <main>
+    <div class="stack" id="draftbar" hidden></div>
     <!-- 選戶 -->
     <section class="screen" id="s-pick">
       <div class="stack">
@@ -125,6 +129,7 @@ document.documentElement.dataset.skin=k}catch(e){document.documentElement.datase
     <section class="screen" id="s-report" hidden>
       <div class="stack">
         <div class="card stack">
+          <div id="f-site-wrap" hidden><label class="f">案場</label><select id="f-site"></select><div class="stack" id="f-other" style="margin-top:8px"></div></div>
           <label class="f">勾選條件撈資料</label>
           <div class="filters">
             <div id="f-zone"></div><div id="f-itype"></div><div id="f-bld"></div>
@@ -243,19 +248,19 @@ document.documentElement.dataset.skin=k}catch(e){document.documentElement.datase
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="config.js?v=202611131000"></script>
-<script src="js/core.js?v=202611131000"></script>
-<script src="js/planview.js?v=202611131000"></script>
-<script src="js/pick.js?v=202611131000"></script>
-<script src="js/annotate.js?v=202611131000"></script>
-<script src="js/sheet.js?v=202611131000"></script>
-<script src="js/report.js?v=202611131000"></script>
-<script src="js/admin.js?v=202611131000"></script>
-<script src="js/admin_excel.js?v=202611131000"></script>
-<script src="js/admin_import.js?v=202611131000"></script>
-<script src="js/jobs.js?v=202611131000"></script>
-<script src="js/main.js?v=202611131000"></script>
+<script src="vendor/supabase-2.45.4.js"></script>
+<script src="config.js?v=202612250200"></script>
+<script src="js/core.js?v=202612250200"></script>
+<script src="js/planview.js?v=202612250200"></script>
+<script src="js/pick.js?v=202612250200"></script>
+<script src="js/annotate.js?v=202612250200"></script>
+<script src="js/draft.js?v=202612250200"></script>
+<script src="js/sheet.js?v=202612250200"></script>
+<script src="js/report.js?v=202612250200"></script>
+<script src="js/admin.js?v=202612250200"></script>
+<script src="js/admin_excel.js?v=202612250200"></script>
+<script src="js/admin_import.js?v=202612250200"></script>
+<script src="js/jobs.js?v=202612250200"></script>
+<script src="js/main.js?v=202612250200"></script>
 </body>
 </html>

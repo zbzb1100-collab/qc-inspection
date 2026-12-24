@@ -37,7 +37,7 @@ function jobForm() {
     if (!f) throw new Error('請選報告 PDF');
     if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') throw new Error('只收 PDF 檔');
     if (f.size > JOB_PDF_MAX) throw new Error('檔案超過 50MB，請分檔上傳');
-    const path = `${crypto.randomUUID()}/report.pdf`;
+    const path = `${uuid()}/report.pdf`;
     const up = await sb.storage.from('reports').upload(path, f, { contentType: 'application/pdf' });
     if (up.error) throw (/Bucket not found|bucket/i.test(up.error.message) ? new Error('要先到 Supabase 執行 10_報告轉檔.sql') : up.error);
     const rec = { site_id: S.sel.siteId, file_name: f.name, path, vendor: ven.value.trim() || null, building_id: Number(bld.value), floor: flr.value,
@@ -52,8 +52,8 @@ function jobForm() {
 }
 
 async function drawJobs(box) {
-  box.innerHTML = '';
   const { data, error } = await sb.from('report_jobs').select('*').eq('site_id', S.sel.siteId).order('created_at', { ascending: false }).limit(100);
+  box.innerHTML = '';
   if (error) { box.appendChild(el('div', 'banner', /report_jobs/.test(error.message) ? '要先到 Supabase 執行 10_報告轉檔.sql，才能用報告轉檔。' : errMsg(error))); return; }
   const head = el('div', 'row'); head.style.alignItems = 'center';
   const h = el('b', null, `轉檔清單（${data.length}）`); h.style.flex = '1';
@@ -107,7 +107,16 @@ function jobCard(j, listBox, pick) {
   if (j.message) c.appendChild(el('small', 'hint', (j.status === 'error' ? '⚠ ' : 'AI 提醒：') + j.message));
   const row = el('div', 'row'); const out = el('div', 'stack');
   const btn = (txt, cls, fn) => { const b = el('button', cls, txt); b.onclick = () => guard(b, fn); row.appendChild(b); return b; };
-  btn('看原檔', 'btn ghost', async () => { window.open(await signedUrl('reports', j.path), '_blank'); });
+  btn('看原檔', 'btn ghost', async () => {
+    const w = inApp() ? null : window.open('', '_blank');        // 先開好分頁再等網址，手機瀏覽器才不會當成彈出廣告擋掉
+    try {
+      const url = await signedUrl('reports', j.path); if (!url) throw new Error('找不到原檔');
+      if (w) w.location.href = url;
+      else if (inApp() && appCfg().openUrl) appPost({ type: 'qc-open-url', url });
+      else if (inApp()) throw new Error('這個 app 還不能開 PDF，請用手機瀏覽器打開系統看');
+      else location.href = url;
+    } catch (e) { if (w) w.close(); throw e; }
+  });
   if (j.status === 'done') btn('確認匯入', 'btn', async () => { out.innerHTML = ''; await jobPreview(j, out, listBox); });
   if (j.status === 'error') btn('重新排隊', 'btn ghost', async () => {
     const { error } = await sb.from('report_jobs').update({ status: 'pending', message: null }).eq('id', j.id); if (error) throw error; await drawJobs(listBox);
@@ -117,8 +126,11 @@ function jobCard(j, listBox, pick) {
     btn('刪除', 'btn ghost', async () => {
       if (!arm) { arm = 1; toast('再按一次「刪除」確定'); setTimeout(() => { arm = 0; }, 3000); return; }
       const names = jobPhotoNames(j).map(p => jobDir(j) + '/photos/' + p);
+      // 先刪檔再刪紀錄：雲端要看這筆紀錄才知道你有沒有權限刪檔，反過來檔案會永遠留在雲端占空間
+      const all = [j.path, ...names];
+      for (let i = 0; i < all.length; i += 100) await removeFiles('reports', all.slice(i, i + 100));
       const { error } = await sb.from('report_jobs').delete().eq('id', j.id); if (error) throw error;
-      await removeFiles('reports', [j.path, ...names]); await drawJobs(listBox);
+      await drawJobs(listBox);
     });
   }
   c.append(row, out);

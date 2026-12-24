@@ -168,10 +168,15 @@ function moreRow(o, r, span) {
       const tgt = others.find(x => String(x.id) === ms.value);
       if (!mb.dataset.arm) { mb.dataset.arm = '1'; mb.textContent = `確定併入「${tgt[nf]}」？`; setTimeout(() => { delete mb.dataset.arm; mb.textContent = '合併'; }, 5000); return; }
       guard(mb, async () => {
+        // 28 之後由資料庫一次做完（已結案的也會跟著改，中途失敗就全部不算）；還沒執行時照舊一步一步做
+        const done = async () => { adminSel['more_' + o.key] = null; await reloadAdmin(); toast(`已合併，「${label}」的紀錄都改成「${tgt[nf]}」`); };
+        const { error } = await sb.rpc('merge_list_item', { p_table: o.table, p_from: r.id, p_to: tgt.id });
+        if (!error) return done();
+        if (!/Could not find|does not exist|schema cache/i.test(error.message || '')) throw error;
         for (const ref of o.merge.refs) await q(sb.from(ref[0]).update({ [ref[1]]: tgt.id }).eq(ref[1], r.id));
         if (o.merge.extra) await o.merge.extra(r, tgt);
         await q(sb.from(o.table).delete().eq('id', r.id));
-        adminSel['more_' + o.key] = null; await reloadAdmin(); toast(`已合併，「${label}」的紀錄都改成「${tgt[nf]}」`);
+        await done();
       });
     };
     mr.append(ms, mb); box.appendChild(mr);
@@ -446,18 +451,21 @@ async function uploadPlan(unit, variant, file) {
 }
 function renderPlanAdmin(root) {
   const g = group('plan', '平面圖', '填寫頁看到的圖。每戶一張共用圖，格局不同的樓層（例如 2F）可另外傳專屬圖'); root.appendChild(g.d);
-  const nPlans = S.m.plans.length, nUnits = M.list('units', false).length;
-  g.body.appendChild(el('div', 'hint', `目前已上傳 ${nPlans} 張（戶別共 ${nUnits} 戶）。`));
+  const siteB = new Set(M.list('buildings', false).filter(b => b.site_id === S.sel.siteId).map(b => b.id)), siteU = M.list('units', false).filter(u => siteB.has(u.building_id)), idU = new Set(siteU.map(u => u.id));
+  const nPlans = S.m.plans.filter(p => idU.has(p.unit_id)).length, nUnits = siteU.length;
+  g.body.appendChild(el('div', 'hint', `目前已上傳 ${nPlans} 張（這個案場共 ${nUnits} 戶）。`));
   // 批次匯入
   const bulk = el('div', 'stack'); bulk.appendChild(el('label', 'f', '批次匯入（檔名＝戶別，例：A1.png、A1-2F.png）'));
   const bi = el('input'); bi.type = 'file'; bi.multiple = true; bi.accept = 'image/*'; bulk.appendChild(bi);
   const log = el('div', 'sublist'); bulk.appendChild(log); g.body.appendChild(bulk);
   bi.onchange = async () => {
     const files = [...bi.files]; bi.value = ''; log.innerHTML = ''; let okN = 0;
-    const units = M.list('units', false);
+    // 只比對目前案場、目前這一區的戶別：各案場常有同名的戶（A1），不能傳到別的案場去
+    const zb = adminZone(), bs = new Set(M.list('buildings', false).filter(b => b.site_id === S.sel.siteId && (!zb || M.bldZone(b) === zb)).map(b => b.id));
+    const units = M.list('units', false).filter(u => bs.has(u.building_id)), ov = busyOverlay('上傳平面圖中…');
     for (const f of files) {
       const m = f.name.match(/^([A-Za-z]+\d+)(?:[-_ ]?(\d+F|B\d+F?|RF|PR|R\d+))?\.(png|jpe?g|webp)$/i);
-      const row = el('div', 'r'); const lab = el('span', 'grow', f.name); const st = el('span', 'tag', '處理中…'); row.append(lab, st); log.appendChild(row);
+      ov.set(f.name); const row = el('div', 'r'); const lab = el('span', 'grow', f.name); const st = el('span', 'tag', '處理中…'); row.append(lab, st); log.appendChild(row);
       if (!m) { st.textContent = '檔名看不懂'; continue; }
       const hits = units.filter(u => u.code.toUpperCase() === m[1].toUpperCase());
       if (!hits.length) { st.textContent = `找不到戶別 ${m[1]}`; continue; }
@@ -465,7 +473,7 @@ function renderPlanAdmin(root) {
       try { await uploadPlan(hits[0], m[2] ? m[2].toUpperCase() : '標準層', f); st.textContent = '完成'; st.classList.add('ok'); okN++; }
       catch (e) { st.textContent = '失敗：' + errMsg(e); }
     }
-    await loadMaster(); toast(`成功 ${okN} / ${files.length} 張`); renderAdmin();
+    ov.close(); await loadMaster(); toast(`成功 ${okN} / ${files.length} 張`); renderAdmin();
   };
   // 單戶管理
   g.body.appendChild(el('hr'));
@@ -540,7 +548,7 @@ async function renderMarkEditor(box, plan) {
     cl.onclick = () => guard(cl, async () => {
       if (!adminSel.mkSpace) throw new Error('先選一個空間');
       await q(sb.from('plan_spaces').delete().eq('plan_id', plan.id).eq('space_id', adminSel.mkSpace));
-      S.m.plan_spaces = await q(sb.from('plan_spaces').select('*')); draw();
+      S.m.plan_spaces = await fetchTable('plan_spaces'); draw();
     });
     chipsBox.appendChild(cl);
   };
@@ -551,7 +559,7 @@ async function renderMarkEditor(box, plan) {
       const ex = marks.concat(S.m.plan_spaces).find(m => m.plan_id === plan.id && m.space_id === adminSel.mkSpace);
       if (ex) await q(sb.from('plan_spaces').update({ x, y }).eq('id', ex.id));
       else await q(sb.from('plan_spaces').insert({ plan_id: plan.id, space_id: adminSel.mkSpace, x, y }));
-      S.m.plan_spaces = await q(sb.from('plan_spaces').select('*')); draw();
+      S.m.plan_spaces = await fetchTable('plan_spaces'); draw();
     } catch (err) { toast(errMsg(err)); }
   };
   draw();

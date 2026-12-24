@@ -12,3 +12,6 @@
 
 ## Excel 批次設定
 管理 → 「Excel 批次設定」：匯出目前設定／下載空白範本／選檔匯入（只新增與修改，不刪除）。測試：`node dev/smoke_excel.mjs`（需 `npm i xlsx@0.18.5` 於 /tmp/claude-0/xl）。
+
+## 放進照相 app
+見 [docs/放進照相app_整合說明.md](docs/放進照相app_整合說明.md)。弱網、草稿、返回鍵、app 接口的測試：`node dev/smoke_robust.mjs`；資料庫規則測試見 `dev/pgtest/README.md`。

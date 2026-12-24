@@ -58,16 +58,26 @@ def obj_path(p): return urllib.parse.quote(p, safe='/')
 
 
 def lists_for(api, job):
-    g = lambda t, q='select=*': api.rest('GET', f'{t}?{q}')
+    # 雲端一次最多給 1000 筆，超過不會報錯、只會少：分頁抓到完，而且盡量只抓這個案場的
+    def g(t, q='select=*', order='id'):
+        out = []
+        while True:
+            page = api.rest('GET', f'{t}?{q}&order={order}&limit=1000&offset={len(out)}') or []
+            out += page
+            if len(page) < 1000: return out
+    sid = job['site_id']
+    def gs(t, order='id'):                      # 各案場一份的清單（27）；還沒執行 27 時沒有 site_id 欄，就全部抓
+        try: return g(t, f'select=*&or=(site_id.eq.{sid},site_id.is.null)', order)
+        except SystemExit: return g(t, order=order)
     act = lambda rows: sorted([r for r in rows if r.get('active', True) is not False], key=lambda r: (r.get('sort') or 0, str(r.get('name') or r.get('code'))))
     blds = act(g('buildings', f'select=*&site_id=eq.{job["site_id"]}'))
     # 清單各案場一份（27）：只取這份報告所在案場的；還沒執行 27 時沒有 site_id，全部都算
     mine = lambda rows: [r for r in rows if r.get('site_id') in (None, job['site_id'])]
-    units = act(g('units')); cats = act(mine(g('categories'))); items = act(mine(g('items'))); vendors = act(g('vendors'))
-    cv = sorted(mine(g('category_vendors')), key=lambda r: r.get('sort') or 0)
+    units = act(g('units', f'select=*&building_id=in.({",".join(str(b["id"]) for b in blds) or 0})')); cats = act(mine(gs('categories'))); items = act(mine(gs('items'))); vendors = act(g('vendors'))
+    cv = sorted(mine(gs('category_vendors', 'category_id,vendor_id')), key=lambda r: r.get('sort') or 0)
     vname = {v['id']: v['name'] for v in vendors}
-    spaces = act(mine(g('spaces')))
-    try: us = g('unit_spaces', f'select=space_id&unit_id=eq.{job["unit_id"]}')
+    spaces = act(mine(gs('spaces')))
+    try: us = g('unit_spaces', f'select=space_id&unit_id=eq.{job["unit_id"]}', 'space_id')
     except SystemExit: us = []
     # 專有戶／公設：只列這一戶所在區的棟別、空間別、檢查類型、工項、缺失內容（缺失內容各區一份）
     try: zones = sorted(g('zones'), key=lambda z: (z.get('sort') or 0, z['id']))
@@ -89,8 +99,8 @@ def lists_for(api, job):
         'cats': [{'name': c['name'], 'items': [i['name'] for i in items if i['category_id'] == c['id']],
                   'vendors': [vname[r['vendor_id']] for r in cv if r['category_id'] == c['id'] and r['vendor_id'] in vname] or None} for c in cats],
         'vendors': [v['name'] for v in vendors],
-        'methods': [m['name'] for m in act(mine(g('repair_methods')))],
-        'types': [t['name'] for t in act(mine(g('inspect_types'))) if inz(t)],
+        'methods': [m['name'] for m in act(mine(gs('repair_methods')))],
+        'types': [t['name'] for t in act(mine(gs('inspect_types'))) if inz(t)],
     }
 
 

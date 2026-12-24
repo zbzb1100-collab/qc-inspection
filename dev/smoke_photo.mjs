@@ -37,7 +37,8 @@ ok(await page.locator('#sh-afterphotos .ph.del').count() === 1, '刪除後先標
 await page.click('#sh-afterphotos .ph .undo'); await page.waitForTimeout(100);
 ok(await page.locator('#sh-afterphotos .ph.del').count() === 0, '點一下可以復原');
 await page.click('#sh-afterphotos .ph img'); await page.click('#viewer-del'); await page.click('#viewer-del');
-await page.click('#sh-cancel'); await page.waitForTimeout(200);
+await page.click('#sh-cancel'); await page.waitForTimeout(100);
+ok(await page.locator('#sheet').isVisible(), '改過還沒存：第一次按取消先提醒'); await page.click('#sh-cancel'); await page.waitForTimeout(200);
 let P = await page.evaluate(() => window.__db.T.defect_photos.length);
 ok(P === 1, '按取消不會真的刪');
 await page.locator('#dlist .item').nth(0).click(); await page.waitForSelector('#sheet:not([hidden])'); await page.waitForTimeout(300);

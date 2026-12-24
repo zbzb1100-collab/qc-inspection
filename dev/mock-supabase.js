@@ -29,12 +29,18 @@
       delete() { st.op = 'delete'; return b; },
       eq(c, v) { st.filters.push(r => r[c] === v); return b; },
       neq(c, v) { st.filters.push(r => r[c] !== v); return b; },
+      gt(c, v) { st.filters.push(r => r[c] > v); return b; },
+      lt(c, v) { st.filters.push(r => r[c] < v); return b; },
       in(c, vs) { st.filters.push(r => vs.includes(r[c])); return b; },
-      order(c, o) { st.order = [c, !(o && o.ascending === false)]; return b; },
+      order(c, o) { (st.order = st.order || []).push([c, !(o && o.ascending === false)]); return b; },
       range(a, z) { st.range = [a, z]; return b; },
       limit(n) { st.limit = n; return b; },
       single() { st.single = true; return b; },
-      then(res, rej) { return Promise.resolve(run()).then(res, rej); }
+      then(res, rej) {
+        const f = window.__net && window.__net(st.op, table);      // 'before'＝沒送到雲端；'after'＝雲端存了，但沒收到回應
+        const r = f === 'before' ? null : run();
+        return Promise.resolve(f ? { data: null, error: { message: 'TypeError: Failed to fetch' } } : r).then(res, rej);
+      }
     };
     function run() {
       if (!me && table !== '__none') return { data: null, error: { message: 'JWT expired' } };
@@ -45,6 +51,8 @@
         const list = Array.isArray(st.payload) ? st.payload : [st.payload];
         for (const p of list) {  // 唯一性
           if (table === 'vendors' && rows.some(r => r.name === p.name)) return { data: null, error: { message: 'duplicate key value violates unique constraint' } };
+          if (table === 'defects' && p.client_id && rows.some(r => r.client_id === p.client_id)) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "defects_client_id_key"' } };
+          if (table === 'defects' && 'client_id' in p && window.__noClientId) return { data: null, error: { code: 'PGRST204', message: "Could not find the 'client_id' column of 'defects' in the schema cache" } };
         }
         out = list.map(p => { const defaults = table === 'defects' ? { status: 'todo', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), updated_by: null } : {}; const defA = ['sites', 'inspect_types', 'buildings', 'units', 'spaces', 'categories', 'items', 'vendors', 'repair_methods'].includes(table) ? { active: true } : {}; return ins(table, { ...defA, ...defaults, ...p }); });
       } else if (st.op === 'update') {
@@ -61,9 +69,10 @@
         if (table === 'defects') T.defect_photos = T.defect_photos.filter(p => !out.some(d => d.id === p.defect_id));
       } else {
         out = rows.filter(match).slice();
-        if (st.order) { const [c, asc] = st.order; out.sort((a, z) => (a[c] > z[c] ? 1 : a[c] < z[c] ? -1 : 0) * (asc ? 1 : -1)); }
+        if (st.order) out.sort((a, z) => { for (const [c, asc] of st.order) { const v = (a[c] > z[c] ? 1 : a[c] < z[c] ? -1 : 0) * (asc ? 1 : -1); if (v) return v; } return 0; });
         if (st.range) out = out.slice(st.range[0], st.range[1] + 1);
         if (st.limit != null) out = out.slice(0, st.limit);
+        out = out.slice(0, 1000);                    // 跟正式的 Supabase 一樣：一次最多 1000 筆，不報錯
       }
       if (st.op !== 'select' && !st.ret) return { data: null, error: null };
       out = JSON.parse(JSON.stringify(out));
@@ -73,7 +82,8 @@
     return b;
   }
   const storage = { from: bucket => ({
-    async upload(path, blob) { files[bucket + '/' + path] = blob; return { data: { path }, error: null }; },
+    async upload(path, blob, o) { const f = window.__net && window.__net('upload', bucket); if (f === 'before') return { data: null, error: { message: 'Failed to fetch' } };
+      if (files[bucket + '/' + path] && !(o && o.upsert)) return { data: null, error: { message: 'The resource already exists' } }; files[bucket + '/' + path] = blob; return { data: { path }, error: null }; },
     async download(path) { const f = files[bucket + '/' + path]; return f ? { data: f, error: null } : { data: null, error: { message: 'Object not found' } }; },
     async remove(paths) { paths.forEach(p => delete files[bucket + '/' + p]); return { data: [], error: null }; },
     async createSignedUrls(paths) { return { data: paths.map(p => ({ path: p, signedUrl: files[bucket + '/' + p] || bucket === 'plans' ? png() : png() })), error: null }; }
@@ -110,7 +120,8 @@
   }
   window.__mockSb = { from: builder, storage, auth, functions, rpc };
   window.__db = { T, files, fnCalls };
-  window.supabase = { createClient: () => window.__mockSb };
+  // 網頁自己帶的 vendor/supabase.js 載入時不要蓋掉這個模擬
+  Object.defineProperty(window, 'supabase', { configurable: false, get: () => ({ createClient: () => window.__mockSb }), set() {} });
 })();
 
 // 測試用：拍照後的標註畫面自動按「不標註」（要測標註的測試設 window.__keepAnnotate = true）
