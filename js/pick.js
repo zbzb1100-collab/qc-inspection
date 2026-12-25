@@ -21,6 +21,11 @@ function normalizeSel() {
   if (!units.find(x => x.id === s.unitId)) s.unitId = null;
 }
 
+// 換案場只走這裡：清單、選戶都一起換，不會出現「A 案場的戶、B 案場的清單」
+function setSite(id) {
+  if (S.sel.siteId !== id) { S.sel.siteId = id; S.sel.bldId = null; S.sel.unitId = null; }
+  normalizeSel(); saveSel();
+}
 let pickToken = 0;
 async function renderPick() {
   normalizeSel(); drawRecent();
@@ -53,16 +58,18 @@ async function renderPick() {
   // 未結案數（背景載入）
   const tok = ++pickToken;
   if (s.bldId && s.floor && s.typeId) {
-    const { data } = await sb.from('defects').select('unit_id,status')
-      .eq('building_id', s.bldId).eq('floor', s.floor).eq('inspect_type_id', s.typeId).neq('status', 'closed').limit(5000);
-    if (tok !== pickToken || !data) return;
+    const data = await fetchById(() => sb.from('defects').select('id,unit_id,status')
+      .eq('building_id', s.bldId).eq('floor', s.floor).eq('inspect_type_id', s.typeId).neq('status', 'closed')).catch(e => { console.warn(e); return null; });
+    if (tok !== pickToken) return;
+    $('unithint').textContent = data ? '紅字＝該戶未結案缺失數' : '未結案數讀不出來（網路不穩），不影響檢查';
+    if (!data) return;
     const cnt = {}; data.forEach(d => { cnt[d.unit_id] = (cnt[d.unit_id] || 0) + 1; });
     ub.querySelectorAll('button').forEach(btn => {
       const c = cnt[btn.dataset.uid]; if (c) btn.appendChild(el('span', 'n', '待處理 ' + c));
     });
   }
 }
-$('site').onchange = e => { S.sel.siteId = Number(e.target.value); S.sel.bldId = null; S.sel.unitId = null; saveSel(); renderPick(); };
+$('site').onchange = e => { setSite(Number(e.target.value)); renderPick(); };
 $('go').onclick = () => {
   if (!S.sel.unitId) { toast('請先選' + M.unitLabel(S.sel.zoneId)); return; }
   if (!S.sel.floor) { toast('請先選樓層'); return; }
@@ -86,7 +93,10 @@ function drawRecent() {
     const b = el('button', 'chip', `${M.name('buildings', r.bldId)} ${r.floor} ${M.unitCode(r.unitId)}`);
     b.type = 'button'; b.title = M.name('inspect_types', r.typeId);
     b.appendChild(el('small', 'hint', '　' + M.name('inspect_types', r.typeId)));
-    b.onclick = () => { Object.assign(S.sel, r); saveSel(); rememberRecent(); S.fillFilter = null; show('fill'); };
+    b.onclick = () => {
+      Object.assign(S.sel, r); normalizeSel(); saveSel();       // 可能是別的案場：清單要一起換
+      if (S.sel.unitId !== r.unitId || S.sel.floor !== r.floor || S.sel.typeId !== r.typeId) { toast('這戶的設定改過了，請重新選一次'); renderPick(); return; }
+      rememberRecent(); S.fillFilter = null; show('fill'); };
     box.appendChild(b);
   });
 }
@@ -98,13 +108,19 @@ function pickPlan(unitId, floor) {
   if (own) return own;
   return plans.find(p => p.variant === '標準層') || null;
 }
-let fillToken = 0;
+let fillToken = 0, fillShown = '';
+const fillKey = () => [S.sel.siteId, S.sel.unitId, S.sel.floor, S.sel.typeId].join('|');
 async function renderFill() {
   const s = S.sel; const tok = ++fillToken; S.placing = null; paintPlacing();
   $('add-nopos').hidden = isVendor();
   const unit = M.get('units', s.unitId), b = M.get('buildings', s.bldId);
   if (!unit || !b) { show('pick'); return; }
   $('unitname').textContent = `${b.name} ${s.floor} ${unit.code}`;
+  if (fillShown !== fillKey()) {                       // 換一戶：先清掉上一戶的，讀不到時才不會把別戶的缺失留在畫面上
+    fillShown = fillKey(); S.unitDefects = []; ['dlist', 'unitsign', 'fillsum'].forEach(id => { $(id).innerHTML = ''; });
+    $('unitsign').hidden = true; $('resign').hidden = true; $('cnt').textContent = ''; $('planimg').removeAttribute('src');
+    $('dlist').appendChild(el('p', 'hint', '讀取中…'));
+  }
   const plan = pickPlan(unit.id, s.floor);
   S.curPlan = plan;
   $('plannote').textContent = '';
@@ -115,14 +131,18 @@ async function renderFill() {
   if (!plan) { $('plannote').textContent = '　（這戶還沒有平面圖，管理者可在「管理 → 平面圖」上傳）'; }
   else {
     $('planimg').onload = () => drawPins();
-    const url = await signedUrl('plans', plan.path);
-    if (tok !== fillToken) return;
-    $('planimg').src = url;
+    signedUrl('plans', plan.path).then(url => { if (tok === fillToken) $('planimg').src = url; })
+      .catch(e => { console.warn(e); if (tok === fillToken) $('plannote').textContent = '　（平面圖讀不出來，請重新進入這戶）'; });
   }
-  const { data, error } = await sb.from('defects').select('*')
-    .eq('unit_id', s.unitId).eq('floor', s.floor).eq('inspect_type_id', s.typeId).order('id');
+  let data;
+  try { data = await fetchById(() => sb.from('defects').select('*').eq('unit_id', s.unitId).eq('floor', s.floor).eq('inspect_type_id', s.typeId)); }
+  catch (e) {
+    if (tok !== fillToken) return;
+    console.warn(e); const box = $('dlist'); box.innerHTML = '';
+    box.appendChild(el('div', 'banner err', '本戶缺失讀不出來：' + errMsg(e)));
+    const b = el('button', 'btn block', '重新讀取'); b.type = 'button'; b.onclick = () => guard(b, renderFill); box.appendChild(b); return;
+  }
   if (tok !== fillToken) return;
-  if (error) { toast(errMsg(error)); return; }
   S.unitDefects = data;
   drawPins(); drawList();
   // 同戶同樓層、其他檢查類型的缺失（填寫頁只顯示目前檢查類型，避免混在一起）
@@ -153,7 +173,7 @@ function drawPins() {
     $('marklegend').textContent = legend.join('　');
   }
   S.unitDefects.forEach((d, i) => {
-    if (d.x == null || d.plan_id == null) return;
+    if (d.x == null || !pl || d.plan_id !== pl.id) return;      // 只畫標在這張圖上的（同一戶可能有共用圖和樓層專屬圖）
     const p = el('button', 'pin ' + d.status, String(i + 1)); p.type = 'button';
     p.style.left = (d.x * 100) + '%'; p.style.top = (d.y * 100) + '%';
     p.onclick = e => { e.stopPropagation(); openDefect(d, { no: i + 1, onDone: renderFill, canPlace: true, onPlace: startPlacing }); };
@@ -174,15 +194,21 @@ function zoomPlan() {
 }
 async function placeAt(x, y) {
   const id = S.placing; S.placing = null; paintPlacing();
-  const { error } = await sb.from('defects').update({ plan_id: S.curPlan.id, x, y }).eq('id', id);
-  if (error) { toast(errMsg(error)); return; }
+  const { data, error } = await sb.from('defects').update({ plan_id: S.curPlan.id, x, y }).eq('id', id).neq('status', 'closed').select('id');
+  if (error) { toast('位置沒有標上：' + errMsg(error)); return; }
+  if (!data.length) { toast('這筆已經結案或刪除，不能改位置'); renderFill(); return; }
   toast('已標上位置'); renderFill();
 }
 function drawUnitSign() {   // 整戶一次簽認：客戶通常是對整張清單簽名
   const box = $('unitsign'); box.innerHTML = '';
-  const rows = S.unitDefects.filter(d => d.status === 'signing');
+  // 上次簽名後沒傳完的：先把剩下的傳完（用剛才那張簽名），不用請客戶重簽
+  const signs = S.unitSigns || (S.unitSigns = {}), key = fillKey();      // 每戶各記各的，切到別戶再回來還在
+  // 送出過的那筆如果已經是結案，也要留著：重試時會確認是不是這次存成功的，補進簽認紀錄
+  const inPend = (p, d) => p.left.includes(d.id) && (d.status === 'signing' || (d.status === 'closed' && !!p.paths[d.id]));
+  const pend = signs[key] && S.unitDefects.some(d => inPend(signs[key], d)) ? signs[key] : null;
+  const rows = S.unitDefects.filter(d => pend ? inPend(pend, d) : d.status === 'signing');
   box.hidden = !rows.length || isVendor(); if (box.hidden) return;
-  box.appendChild(el('b', null, `本戶有 ${rows.length} 筆待簽認`));
+  box.appendChild(el('b', null, pend ? `客戶已簽名，還有 ${rows.length} 筆沒傳上去` : `本戶有 ${rows.length} 筆待簽認`));
   // 簽名前讓客戶看清楚這次簽的是哪幾筆
   const nos = {}; S.unitDefects.forEach((d, i) => { nos[d.id] = i + 1; });
   const cover = el('details'); cover.open = rows.length <= 6;
@@ -194,21 +220,45 @@ function drawUnitSign() {   // 整戶一次簽認：客戶通常是對整張清�
   const nm = el('input'); nm.type = 'text'; nm.placeholder = '簽認人（選填）'; nm.style.flex = '1'; nm.style.minWidth = '140px';
   const dt = el('input'); dt.type = 'date'; dt.value = today(); dt.style.flex = '1'; dt.style.minWidth = '140px';
   r.append(nm, dt); box.appendChild(r);
-  const go = el('button', 'btn block', `整戶簽名，${rows.length} 筆一起結案`); box.appendChild(go);
+  if (pend) { nm.value = pend.name || ''; dt.value = pend.date; nm.disabled = dt.disabled = true; }
+  const go = el('button', 'btn block', pend ? `重試剩下 ${rows.length} 筆（用剛才的簽名）` : `整戶簽名，${rows.length} 筆一起結案`); box.appendChild(go);
   go.onclick = () => guard(go, async () => {
-    const blob = await openSignPad(`請客戶簽名（本戶 ${rows.length} 筆一起結案）`); if (!blob) return;
-    const name = nm.value.trim() || null; let n = 0, signPath = null; const done = [];
-    for (const d of rows) {
-      const ph = await uploadPhoto(d.id, 'sign', blob).catch(e => { throw new Error(errMsg(e) + `（已完成 ${n} 筆）`); });
-      signPath = signPath || ph.path;
-      const { data, error } = await sb.from('defects').update({ status: 'closed', close_type: d.close_type || '複驗合格', close_reason: d.close_reason || null, signed_name: name, signed_date: dt.value || today() })
-        .eq('id', d.id).eq('status', 'signing').select('id');
-      if (error) throw new Error(errMsg(error) + `（已完成 ${n} 筆）`);
-      n += data.length; if (data.length) done.push(d);
+    let p = pend;
+    if (!p) {
+      const blob = await openSignPad(`請客戶簽名（本戶 ${rows.length} 筆一起結案）`); if (!blob) return;
+      p = signs[key] = { blob, name: nm.value.trim() || null, date: dt.value || today(), left: rows.map(d => d.id), paths: {} };
     }
-    await recordSign(done, name, dt.value || today(), signPath, nos);
-    toast(`已簽認結案 ${n} 筆`); renderFill();
+    const ov = busyOverlay('簽認結案中…'), done = []; let n = 0, moved = 0, err = null, recOk = true;
+    try {
+      for (const d of rows) {
+        ov.set(`${++n}／${rows.length} 筆`);
+        try { if (await signOne(d, p)) done.push(d); else moved++; p.left = p.left.filter(i => i !== d.id); }
+        catch (e) { console.warn(e); err = err || e; if (isNetErr(e)) break; }      // 斷線就先停，其他原因繼續做下一筆
+      }
+      if (done.length) recOk = await recordSign(done, p.name, p.date, p.paths[done[0].id], nos);
+    } finally { ov.close(); }
+    if (!p.left.length) delete signs[key];
+    toast((err ? `完成 ${done.length} 筆，還有 ${p.left.length} 筆沒傳上去（${errMsg(err)}）。簽名已保留，按「重試」就好` : `已簽認結案 ${done.length} 筆`) +
+      (moved ? `；${moved} 筆剛剛被別人改了狀態，沒有結案` : '') + (recOk ? '' : '；簽認紀錄沒寫入，請告訴管理者'));
+    await renderFill();
   });
+  if (pend) {
+    const re = el('button', 'btn ghost block', '不用剛才的簽名，重新簽'); re.type = 'button';
+    re.onclick = () => { delete signs[key]; renderFill(); }; box.appendChild(re);
+  }
+}
+// 簽一筆：回傳 false＝這筆已經不是待簽認（別人退回了），不要硬結案
+async function signOne(d, p) {
+  const again = !!p.paths[d.id], now = await sb.from('defects').select('*').eq('id', d.id); if (now.error) throw now.error;
+  const r = now.data[0]; if (!r) return false;
+  if (r.status === 'closed' && again && r.closed_by === S.user.id && r.signed_date === p.date) return true;     // 上次其實有存成功，只是沒收到回應
+  if (r.status !== 'signing') return false;
+  p.paths[d.id] = p.paths[d.id] || newPhotoPath(d.id, 'sign');
+  await uploadPhoto(d.id, 'sign', p.blob, p.paths[d.id], again);
+  const { data, error } = await sb.from('defects').update({ status: 'closed', close_type: r.close_type || '複驗合格', close_reason: r.close_reason || null, signed_name: p.name, signed_date: p.date })
+    .eq('id', d.id).eq('status', 'signing').select('id');
+  if (error) throw error;
+  return data.length > 0;
 }
 // 上次簽認後有新增或重新開案的缺失：提示要再請客戶簽一次
 async function drawResign() {

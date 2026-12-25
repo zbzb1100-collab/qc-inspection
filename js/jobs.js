@@ -25,9 +25,13 @@ function jobForm() {
   const refill = () => {
     const b = M.get('buildings', Number(bld.value));
     fillSelect(flr, (b ? b.floors : []).map(f => ({ id: f, name: f })), b && b.id === S.sel.bldId ? S.sel.floor : null, '（選樓層）');
-    fillSelect(unit, b ? M.unitsOf(b.id) : [], b && b.id === S.sel.bldId ? S.sel.unitId : null, '（選戶別）', u => u.code);
+    unit.innerHTML = ''; fillUnit();
   };
-  bld.onchange = refill; refill();
+  const fillUnit = () => {                            // 有些戶、使用空間只在某幾層：跟著樓層走
+    const b = M.get('buildings', Number(bld.value)), old = Number(unit.value) || (b && b.id === S.sel.bldId ? S.sel.unitId : null), us = b ? M.unitsOf(b.id, flr.value || null) : [];
+    fillSelect(unit, us, us.some(u => u.id === old) ? old : null, '（選戶別）', u => u.code);
+  };
+  bld.onchange = refill; flr.onchange = fillUnit; refill();
   const grid = el('div', 'row'); [lab('棟別', bld), lab('樓層', flr), lab('戶別', unit)].forEach(d => { d.style.flex = '1'; d.style.minWidth = '6em'; grid.appendChild(d); });
   box.append(grid, lab('檢查類型', typ), lab('驗屋公司', ven), lab('補充說明', note), lab('報告 PDF', fi));
   const go = el('button', 'btn block', '上傳，排隊轉檔'); go.id = 'job-go';
@@ -37,7 +41,7 @@ function jobForm() {
     if (!f) throw new Error('請選報告 PDF');
     if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') throw new Error('只收 PDF 檔');
     if (f.size > JOB_PDF_MAX) throw new Error('檔案超過 50MB，請分檔上傳');
-    const path = `${crypto.randomUUID()}/report.pdf`;
+    const path = `${uuid()}/report.pdf`;
     const up = await sb.storage.from('reports').upload(path, f, { contentType: 'application/pdf' });
     if (up.error) throw (/Bucket not found|bucket/i.test(up.error.message) ? new Error('要先到 Supabase 執行 10_報告轉檔.sql') : up.error);
     const rec = { site_id: S.sel.siteId, file_name: f.name, path, vendor: ven.value.trim() || null, building_id: Number(bld.value), floor: flr.value,
@@ -52,8 +56,8 @@ function jobForm() {
 }
 
 async function drawJobs(box) {
-  box.innerHTML = '';
   const { data, error } = await sb.from('report_jobs').select('*').eq('site_id', S.sel.siteId).order('created_at', { ascending: false }).limit(100);
+  box.innerHTML = '';
   if (error) { box.appendChild(el('div', 'banner', /report_jobs/.test(error.message) ? '要先到 Supabase 執行 10_報告轉檔.sql，才能用報告轉檔。' : errMsg(error))); return; }
   const head = el('div', 'row'); head.style.alignItems = 'center';
   const h = el('b', null, `轉檔清單（${data.length}）`); h.style.flex = '1';
@@ -107,7 +111,16 @@ function jobCard(j, listBox, pick) {
   if (j.message) c.appendChild(el('small', 'hint', (j.status === 'error' ? '⚠ ' : 'AI 提醒：') + j.message));
   const row = el('div', 'row'); const out = el('div', 'stack');
   const btn = (txt, cls, fn) => { const b = el('button', cls, txt); b.onclick = () => guard(b, fn); row.appendChild(b); return b; };
-  btn('看原檔', 'btn ghost', async () => { window.open(await signedUrl('reports', j.path), '_blank'); });
+  btn('看原檔', 'btn ghost', async () => {
+    const w = inApp() ? null : window.open('', '_blank');        // 先開好分頁再等網址，手機瀏覽器才不會當成彈出廣告擋掉
+    try {
+      const url = await signedUrl('reports', j.path); if (!url) throw new Error('找不到原檔');
+      if (w) w.location.href = url;
+      else if (inApp() && appCfg().openUrl) appPost({ type: 'qc-open-url', url });
+      else if (inApp()) throw new Error('這個 app 還不能開 PDF，請用手機瀏覽器打開系統看');
+      else location.href = url;
+    } catch (e) { if (w) w.close(); throw e; }
+  });
   if (j.status === 'done') btn('確認匯入', 'btn', async () => { out.innerHTML = ''; await jobPreview(j, out, listBox); });
   if (j.status === 'error') btn('重新排隊', 'btn ghost', async () => {
     const { error } = await sb.from('report_jobs').update({ status: 'pending', message: null }).eq('id', j.id); if (error) throw error; await drawJobs(listBox);
@@ -117,8 +130,11 @@ function jobCard(j, listBox, pick) {
     btn('刪除', 'btn ghost', async () => {
       if (!arm) { arm = 1; toast('再按一次「刪除」確定'); setTimeout(() => { arm = 0; }, 3000); return; }
       const names = jobPhotoNames(j).map(p => jobDir(j) + '/photos/' + p);
+      // 先刪檔再刪紀錄：雲端要看這筆紀錄才知道你有沒有權限刪檔，反過來檔案會永遠留在雲端占空間
+      const all = [j.path, ...names];
+      for (let i = 0; i < all.length; i += 100) await removeFiles('reports', all.slice(i, i + 100));
       const { error } = await sb.from('report_jobs').delete().eq('id', j.id); if (error) throw error;
-      await removeFiles('reports', [j.path, ...names]); await drawJobs(listBox);
+      await drawJobs(listBox);
     });
   }
   c.append(row, out);
@@ -143,19 +159,22 @@ async function jobPreview(j, out, listBox) {
   }
   const box = el('div', 'stack'); out.appendChild(box);
   let viaRpc = true;
+  const opts = {};
   imMountPreview(box, rows.map(r => imResolve(r, photos)), async () => {
     if (!viaRpc) {   // 資料庫還沒執行 22_匯入紀錄與轉檔權限.sql：照舊逐筆匯入後標記
       const { error } = await sb.from('report_jobs').update({ status: 'imported', imported_by: S.user.id, imported_at: new Date().toISOString() }).eq('id', j.id);
       if (error) toast('缺失已匯入，但轉檔狀態沒更新：' + errMsg(error));
     }
     await drawJobs(listBox);
-  }, {
+  }, Object.assign(opts, {
+    photoPath: (id, i) => `${id}/before_job${j.id}_${i + 1}.jpg`,      // 檔名固定：同一份報告重送，照片不會變兩份
     // 22 之後：缺失一次寫入並標記已匯入，失敗就一筆都不寫，也不會被重複匯入
     insertAll: async recs => {
       const { data, error } = await sb.rpc('import_report_job', { p_job: j.id, p_rows: recs });
       if (error && /import_report_job|function/i.test(errMsg(error)) && !/已經匯入|還沒轉檔/.test(errMsg(error))) { viaRpc = false; return null; }
-      if (error) throw error;
+      if (error && !isNetErr(error) && /已經匯入/.test(errMsg(error)) && opts.lostAck) throw new Error('缺失其實已經匯入了，但照片沒有跟著傳。請到「報表」找這戶的缺失補照片（原檔還在這份報告裡）');
+      if (error) { if (isNetErr(error)) opts.lostAck = true; throw error; }
       return data;
     }
-  });
+  }));
 }

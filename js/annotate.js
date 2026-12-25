@@ -76,7 +76,8 @@ function openAnnotate(blob, sub) {
       undo.onclick = () => { shapes.pop(); redraw(); };
       clr.onclick = () => { shapes.length = 0; redraw(); };
 
-      const finish = out => { ov.remove(); URL.revokeObjectURL(url); resolve(out); };
+      const off = openLayer(() => finish(blob));      // 返回鍵＝不標註，照片還是會留著
+      const finish = out => { off(); ov.remove(); URL.revokeObjectURL(url); resolve(out); };
       skip.onclick = () => finish(blob);
       ok.onclick = () => {
         if (!shapes.length) { finish(blob); return; }
